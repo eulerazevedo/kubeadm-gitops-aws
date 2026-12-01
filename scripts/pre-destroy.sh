@@ -49,6 +49,6 @@ if [ -n "$reqs" ]; then
 fi
 
 # Encerra o túnel local, se houver.
-[ -f "$ROOT/.kube/tunnel.pid" ] && kill "$(cat "$ROOT/.kube/tunnel.pid")" 2>/dev/null || true
-rm -f "$ROOT/.kube/config" "$ROOT/.kube/tunnel.pid"
+stop_tunnel
+rm -f "$ROOT/.kube/config"
 log "pré-destroy concluído"
