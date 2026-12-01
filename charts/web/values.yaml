@@ -86,8 +86,10 @@ whoami:
     # jwilder/whoami está sem atualização desde 2018; usamos traefik/whoami,
     # mantido e multi-arch (ver docs/decisoes/0010-app-demo.md).
     repository: traefik/whoami
-    # Tag e digest: a tag diz a versão, o digest impede que o conteúdo mude.
-    tag: "v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44"
+    tag: "v1.12.0"
+    # O digest fixa o conteúdo da imagem; a tag fica para leitura e para o
+    # label app.kubernetes.io/version (labels não aceitam "@").
+    digest: "sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44"
     pullPolicy: IfNotPresent
 
   replicas: 3

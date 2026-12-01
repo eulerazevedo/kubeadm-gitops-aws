@@ -34,7 +34,7 @@ spec:
       {{- include "web.topologySpread" $ctx | trim | nindent 6 }}
       containers:
         - name: whoami
-          image: "{{ .Values.whoami.image.repository }}:{{ .Values.whoami.image.tag }}"
+          image: "{{ .Values.whoami.image.repository }}:{{ .Values.whoami.image.tag }}{{ with .Values.whoami.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.whoami.image.pullPolicy }}
           args:
             - --port

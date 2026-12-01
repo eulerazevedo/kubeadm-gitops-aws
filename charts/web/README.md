@@ -47,7 +47,8 @@ Fluxo: cliente → F5 NGINX Ingress → `web` → `whoami`.
 |---|---|---|
 | `image.tag` | `"dev"` | Tag da imagem do `web`. Reescrita pela CI com o SHA do commit. |
 | `web.autoscaling.*` | ligado, 3–9, 60% | HPA do frontend. |
-| `whoami.image.tag` | `"v1.12.0@sha256:…"` | Versão do backend, com digest. |
+| `whoami.image.tag` | `"v1.12.0"` | Versão do backend (também usada no label de versão). |
+| `whoami.image.digest` | `"sha256:…"` | Digest que fixa o conteúdo da imagem. |
 | `ingress.host` | `kubeadm.eulerazevedo.eng.br` | Host público. |
 | `ingress.clusterIssuer` | `letsencrypt-prod` | ClusterIssuer do cert-manager. |
 | `ingress.hsts.maxAge` | `31536000` | `max-age` do HSTS (reduza enquanto valida o TLS). |
