@@ -49,12 +49,6 @@ segredo do app, com rotação periódica no `@BotFather`.
 
 ## Observabilidade
 
-**Métricas HTTP do Hubble.** O Hubble já exporta fluxos, TCP e drops por workload. As
-métricas `hubble_http_*` também estão habilitadas, mas só aparecem para o tráfego que
-passa pelo proxy L7 do Cilium, e hoje não há nenhuma política L7 aplicada. Por enquanto a
-latência e os erros da chamada `web` → `whoami` vêm das métricas do próprio app. O
-próximo passo é uma `CiliumNetworkPolicy` com regra HTTP no namespace `demo`.
-
 **Retenção.** O Prometheus guarda 48 h e o Loki grava em filesystem num PVC, com 1
 réplica. Em produção os dois iriam para o S3 (Thanos ou Mimir para métricas, o backend S3
 do Loki para logs), com retenção definida por política.

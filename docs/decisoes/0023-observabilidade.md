@@ -39,6 +39,9 @@ pelo NLB.
 - Grafana e Alertmanager dependem dos Secrets `grafana-admin` e `alertmanager-telegram`,
   que o Ansible cria antes de o Argo CD sincronizar. Sem o arquivo local do Telegram, o
   Secret recebe valores provisórios: o Alertmanager sobe, mas não entrega mensagens.
-- As métricas `hubble_http_*` só aparecem para o tráfego que passa pelo proxy L7 do
-  Cilium, e hoje não há política L7 aplicada. As métricas de fluxo, TCP e drops por
-  workload não dependem disso.
+- As métricas `hubble_http_*` e `hubble_dns_*` só existem para o tráfego que passa pelo
+  proxy L7 do Cilium. Por isso o chart do app tem duas `CiliumNetworkPolicy`
+  (`charts/web/templates/cilium-l7-visibilidade.yaml`): uma para o HTTP de `web` para
+  `whoami` e outra para o DNS do namespace `demo`. Elas liberam só o que as NetworkPolicies
+  já liberam, então não abrem nada novo. O custo é um salto pelo Envoy do Cilium nessa
+  chamada, que no teste de carga não apareceu no p95.
