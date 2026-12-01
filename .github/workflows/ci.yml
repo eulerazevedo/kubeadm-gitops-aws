@@ -386,6 +386,22 @@ jobs:
           kc platform/root.yaml platform/apps platform/manifests
           echo "::endgroup::"
 
+      # O schema não valida o formato dos labels, só o tipo. Um valor inválido
+      # (ex.: digest com "@") só seria recusado pelo API server, no deploy.
+      - name: Labels do chart web válidos para o Kubernetes
+        run: |
+          set -euo pipefail
+          invalidos="$(helm template web charts/web -n demo \
+            | yq -r --no-doc '.. | select(tag == "!!map" and has("labels")) | .labels | select(tag == "!!map") | to_entries[] | .value' \
+            | grep -v -E '^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$' || true)"
+          longos="$(helm template web charts/web -n demo \
+            | yq -r --no-doc '.. | select(tag == "!!map" and has("labels")) | .labels | select(tag == "!!map") | to_entries[] | .value' \
+            | awk 'length($0) > 63' || true)"
+          if [ -n "$invalidos$longos" ]; then
+            echo "::error::Valores de label inválidos: ${invalidos} ${longos}"
+            exit 1
+          fi
+
       - name: Versões dos charts coerentes com platform/versions.yaml
         run: |
           set -euo pipefail
