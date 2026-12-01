@@ -10,7 +10,7 @@
 # - UI ligada, sem Ingress: `kubectl -n vault port-forward svc/vault-ui 8200:8200`.
 # - TLS do listener desligado: tráfego só dentro do cluster (ver pendências no ADR 0024).
 #
-# Inicialização (fora do Argo CD, feita por script/Ansible após os pods subirem):
+# Inicialização (fora do Argo CD, feita pelo scripts/vault-init.sh, chamado pelo make platform):
 #   vault operator init (recovery keys, pois o unseal é automático), habilitar KV v2 em
 #   `secret/`, auth kubernetes, policy `demo-read`, role `external-secrets`.
 # Até a inicialização os pods ficam NotReady; por isso o Vault fica numa wave posterior

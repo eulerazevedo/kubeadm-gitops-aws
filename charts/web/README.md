@@ -5,7 +5,7 @@ Implanta a aplicação de demonstração no namespace `demo`:
 | Componente | Imagem | Service | Exposição |
 |---|---|---|---|
 | `web` (frontend, código em [`app/`](../../app)) | `ghcr.io/eulerazevedo/kubeadm-gitops-aws:<image.tag>` | `web:80` → pod `:8080` | Ingress F5 NGINX + TLS (cert-manager) |
-| `whoami` (backend interno) | `traefik/whoami:v1.12.0` | `whoami:80` → pod `:8080` | somente ClusterIP |
+| `whoami` (backend interno) | `traefik/whoami:v1.12.0` (fixada por digest) | `whoami:80` → pod `:8080` | somente ClusterIP |
 
 Fluxo: cliente → F5 NGINX Ingress → `web` → `whoami`.
 
@@ -17,7 +17,7 @@ Fluxo: cliente → F5 NGINX Ingress → `web` → `whoami`.
 - PodDisruptionBudgets com `minAvailable: 2`.
 - Ingress `web` (`ingressClassName: nginx`) com TLS no Secret `web-tls`, emitido pelo cert-manager.
 - ServiceMonitor `web` (label `release: kube-prometheus-stack`).
-- ExternalSecret `web-demo` (desligado por padrão; `externalSecret.enabled=true` na fase do Vault).
+- ExternalSecret `web-demo`, que gera o Secret do app a partir do Vault (`externalSecret.enabled`, ligado por padrão).
 - NetworkPolicies: default-deny de entrada e saída, mais as liberações mínimas.
 
 ## Pré-requisitos no cluster
@@ -47,11 +47,11 @@ Fluxo: cliente → F5 NGINX Ingress → `web` → `whoami`.
 |---|---|---|
 | `image.tag` | `"dev"` | Tag da imagem do `web`. Reescrita pela CI com o SHA do commit. |
 | `web.autoscaling.*` | ligado, 3–9, 60% | HPA do frontend. |
-| `whoami.image.tag` | `"v1.12.0"` | Versão do backend. |
+| `whoami.image.tag` | `"v1.12.0@sha256:…"` | Versão do backend, com digest. |
 | `ingress.host` | `kubeadm.eulerazevedo.eng.br` | Host público. |
 | `ingress.clusterIssuer` | `letsencrypt-prod` | ClusterIssuer do cert-manager. |
 | `ingress.hsts.maxAge` | `31536000` | `max-age` do HSTS (reduza enquanto valida o TLS). |
-| `externalSecret.enabled` | `false` | Cria o ExternalSecret que gera o Secret `web-demo`. |
+| `externalSecret.enabled` | `true` | Cria o ExternalSecret que gera o Secret `web-demo`. |
 | `serviceMonitor.enabled` | `true` | Cria o ServiceMonitor. |
 | `networkPolicy.enabled` | `true` | Cria as NetworkPolicies. |
 

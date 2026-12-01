@@ -80,7 +80,7 @@ resource "aws_iam_role" "apply" {
   max_session_duration = 3600
 }
 
-# Trade-off documentado em docs/decisoes/0006-oidc-github-actions.md: a stack
+# Trade-off documentado em docs/decisoes/0006-acesso-e-identidade.md: a stack
 # cria VPC, EC2, IAM, NLB e Route 53, então a role de apply é ampla. O que a
 # protege é a trust policy (só environment protegido deste repositório). Em
 # produção, o próximo passo seria uma permissions boundary.

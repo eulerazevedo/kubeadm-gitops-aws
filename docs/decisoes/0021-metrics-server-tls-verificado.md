@@ -5,26 +5,29 @@
 
 ## Contexto
 
-No kubeadm o certificado de serving do kubelet é autoassinado por padrão, e o caminho
-comum é rodar o metrics-server com `--kubelet-insecure-tls`, o que desliga a verificação
-de identidade dos kubelets.
+No kubeadm o certificado de serving do kubelet é autoassinado por padrão. O atalho comum
+é rodar o metrics-server com `--kubelet-insecure-tls`, que desliga a verificação de
+identidade dos kubelets. Não quis seguir por aí.
 
 ## Decisão
 
-Não usar `--kubelet-insecure-tls`. O Ansible:
+Não usar `--kubelet-insecure-tls`. Em vez disso, o Ansible:
 
-1. configura `serverTLSBootstrap: true` na `KubeletConfiguration` de todos os nós;
-2. aprova os CSRs `kubernetes.io/kubelet-serving` gerados pelos kubelets
-   (`kubectl certificate approve`), conferindo que o solicitante é `system:node:<nó>`
-   e que os SANs são o hostname/IP do próprio nó.
+1. configura `serverTLSBootstrap: true` na `KubeletConfiguration`, que vale para todos os
+   nós;
+2. aprova os CSRs pendentes do signer `kubernetes.io/kubelet-serving`
+   (`kubectl certificate approve`), filtrando os que foram pedidos por um usuário
+   `system:node:*`.
 
-O metrics-server usa `--kubelet-preferred-address-types=InternalIP` (o IP interno está
-nos SANs do certificado emitido pela CA do cluster).
+O metrics-server usa `--kubelet-preferred-address-types=InternalIP`, e o IP interno está
+nos SANs do certificado emitido pela CA do cluster.
 
 ## Consequências
 
-- O mesmo vale para o scrape do kubelet pelo Prometheus.
-- Renovações do certificado de serving geram novos CSRs que também precisam de
-  aprovação (rodar a etapa do Ansible novamente ou instalar um aprovador automático,
-  por exemplo o kubelet-csr-approver, se o cluster viver mais que a validade do
-  certificado).
+- O scrape do kubelet pelo Prometheus se beneficia do mesmo certificado.
+- A aprovação confere o signer e o solicitante, mas não compara os SANs do CSR com o
+  hostname e o IP do nó. Um aprovador automático como o kubelet-csr-approver faz essa
+  checagem e seria o passo seguinte.
+- A renovação do certificado de serving gera novos CSRs, que também precisam ser
+  aprovados. Se o cluster viver mais do que a validade do certificado, é preciso rodar a
+  etapa do Ansible de novo ou instalar o aprovador automático.

@@ -6,18 +6,22 @@
 ## Contexto
 
 A plataforma (ingress, certificados, observabilidade, segredos, storage) precisa ser
-reproduzível a partir do Git, numa ordem que respeite dependências entre CRDs e
-operadores, e caber em 3 workers t3.medium.
+reproduzível a partir do Git e subir numa ordem que respeite as dependências entre CRDs e
+operadores. E tudo tem que caber em 3 workers t3.medium.
 
 ## Decisão
 
-- O Ansible instala o Argo CD com `helm` (values em `platform/argocd/values.yaml`, versão
-  em `platform/versions.yaml`) e aplica `platform/root.yaml`.
-- A Application raiz lê `platform/apps/` (uma Application por componente).
-- Charts remotos usam *multi-source*: o chart oficial fixado por versão + `$values`
-  apontando para `platform/values/<componente>.yaml` neste repositório.
-- A ordem é dada por `argocd.argoproj.io/sync-wave`, com health check de `Application`
-  habilitado no `argocd-cm` para que cada wave espere a anterior ficar Healthy:
+O Ansible instala o Argo CD com `helm`, usando os values de `platform/argocd/values.yaml`
+e a versão de `platform/versions.yaml`, e em seguida aplica `platform/root.yaml`. Dali em
+diante o Argo CD cuida do resto.
+
+A Application raiz lê `platform/apps/`, onde há uma Application por componente. Os charts
+remotos usam *multi-source*: o chart oficial fixado por versão, mais um `$values` que
+aponta para `platform/values/<componente>.yaml` neste repositório.
+
+A ordem vem da anotação `argocd.argoproj.io/sync-wave`. Para cada wave esperar a anterior
+ficar Healthy, habilitei o health check de `Application` no `argocd-cm`, que o Argo CD
+não avalia por padrão.
 
 | Wave | Applications |
 |-----:|--------------|
@@ -29,14 +33,17 @@ operadores, e caber em 3 workers t3.medium.
 |  0 | external-secrets-config (ClusterSecretStore) |
 |  1 | web (app demo) |
 
-- Argo CD sem Dex, notifications, ApplicationSet e Ingress; todos os seus pods rodam no
-  control plane (toleration + nodeSelector) para poupar memória dos workers.
-- Pod Security por namespace via `managedNamespaceMetadata`: `restricted` por padrão;
-  `baseline` em `nginx-ingress` e `privileged` em `monitoring` (node-exporter), com a
-  justificativa no próprio manifesto da Application.
+O Argo CD roda sem Dex, notifications, ApplicationSet e Ingress. Todos os pods dele ficam
+no control plane, por toleration e nodeSelector, para poupar a memória dos workers.
+
+O Pod Security é definido por namespace via `managedNamespaceMetadata`. O padrão é
+`restricted`. As exceções são `baseline` em `nginx-ingress` e `privileged` em
+`monitoring`, por causa do node-exporter, e a justificativa de cada uma está no próprio
+manifesto da Application.
 
 ## Consequências
 
-- Atualizar um componente = alterar `targetRevision` na Application e em `versions.yaml`.
-- O Vault só fica Ready após o `vault operator init`; até lá a raiz para na wave -1 e só
-  o ClusterSecretStore e o app aguardam (o restante da plataforma já está no ar).
+- Atualizar um componente significa alterar o `targetRevision` na Application e a versão
+  em `versions.yaml`. A CI falha se os dois divergirem.
+- O Vault só fica Ready depois do `vault operator init`. Até lá a raiz para na wave -1, e
+  só o ClusterSecretStore e o app ficam esperando. O restante da plataforma já está no ar.

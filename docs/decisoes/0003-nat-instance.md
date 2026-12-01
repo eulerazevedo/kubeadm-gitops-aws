@@ -5,14 +5,15 @@
 
 ## Contexto
 
-Os nós ficam em sub-redes privadas, sem IP público, mas precisam sair para a internet:
-pull de imagens, pacotes, Let's Encrypt e os endpoints do SSM.
+Os nós ficam em sub-redes privadas, sem IP público, mas precisam sair para a internet
+para baixar imagens e pacotes, falar com o Let's Encrypt e alcançar os endpoints do SSM.
 
 ## Decisão
 
 Uma instância `t4g.nano` (Amazon Linux 2023, arm64) com `source_dest_check = false`,
-encaminhamento de IP e masquerade via nftables, configurados no `user_data`. Mais um
-endpoint de gateway do S3, que é gratuito e tira da NAT o tráfego do bucket do Ansible.
+encaminhamento de IP e masquerade via nftables, tudo configurado no `user_data`. Junto
+vai um endpoint de gateway do S3, que é gratuito e tira da NAT o tráfego do bucket que o
+Ansible usa.
 
 ## Alternativas consideradas
 
@@ -25,9 +26,10 @@ endpoint de gateway do S3, que é gratuito e tira da NAT o tráfego do bucket do
 
 ## Consequências
 
-- **Ponto único de falha para o tráfego de SAÍDA.** Se a NAT cair, os nós não baixam
-  imagens novas e perdem o SSM. O tráfego de ENTRADA (NLB → workers) e os pods já em
-  execução não são afetados.
-- Em produção: um NAT Gateway por AZ.
-- Aprendizado registrado: com 512 MB de RAM, o `dnf` do boot era morto por falta de
-  memória. O `user_data` cria um swap temporário só durante a instalação.
+- A NAT é ponto único de falha, mas só para o tráfego de saída. Se ela cair, os nós não
+  baixam imagens novas e perdem o SSM. O tráfego de entrada (NLB → workers) e os pods que
+  já estão rodando não são afetados.
+- Em produção eu usaria um NAT Gateway por AZ.
+- Um detalhe que só apareceu na prática: com 512 MB de RAM, o `dnf` do boot era morto por
+  falta de memória. O `user_data` cria um swap temporário que existe só durante a
+  instalação.
