@@ -51,9 +51,13 @@ path "secret/data/demo/*" {
 }
 HCL
 
+# audience=vault: o Vault só aceita tokens emitidos para ele. O ESO pede o token
+# com essa audience (serviceAccountRef.audiences no ClusterSecretStore), então um
+# token do mesmo ServiceAccount feito para outro destino não serve aqui.
 vault_exec write auth/kubernetes/role/external-secrets \
   bound_service_account_names=external-secrets \
   bound_service_account_namespaces=external-secrets \
+  audience=vault \
   policies=demo-read ttl=1h >/dev/null
 
 if ! vault_exec kv get -mount=secret demo/web >/dev/null 2>&1; then

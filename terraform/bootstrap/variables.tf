@@ -32,6 +32,18 @@ variable "github_repository" {
   }
 }
 
+variable "github_owner_id" {
+  description = "ID numérico do dono do repositório (gh api users/<dono> --jq .id), parte do sub imutável do OIDC."
+  type        = number
+  default     = 39208892
+}
+
+variable "github_repository_id" {
+  description = "ID numérico do repositório (gh api repos/<dono>/<nome> --jq .id), parte do sub imutável do OIDC."
+  type        = number
+  default     = 1478565175
+}
+
 variable "github_environment" {
   description = "Environment protegido do GitHub que pode assumir a role de apply."
   type        = string
