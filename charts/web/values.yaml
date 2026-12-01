@@ -161,7 +161,7 @@ ingress:
 # Secret web-demo com optional: true, então o pod sobe sem ele e a página
 # mostra "não configurado".
 externalSecret:
-  enabled: false
+  enabled: true
   secretStoreKind: ClusterSecretStore
   secretStoreName: vault
   refreshInterval: 1h
