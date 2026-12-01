@@ -94,6 +94,10 @@ whoami:
 
   replicas: 3
 
+  # Segundos que o pod continua servindo depois de receber a ordem de parar
+  # (preStop com a ação nativa sleep). Precisa ser menor que o grace period (15 s).
+  preStopSleepSeconds: 5
+
   # O processo escuta numa porta alta (>1024) para rodar sem root e sem
   # capability NET_BIND_SERVICE; o Service expõe a 80.
   containerPort: 8080

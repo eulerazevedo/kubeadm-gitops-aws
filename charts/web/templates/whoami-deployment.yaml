@@ -36,6 +36,13 @@ spec:
         - name: whoami
           image: "{{ .Values.whoami.image.repository }}:{{ .Values.whoami.image.tag }}{{ with .Values.whoami.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.whoami.image.pullPolicy }}
+          # A imagem é FROM scratch e o processo sai na hora com o SIGTERM. O sleep
+          # nativo do kubelet segura o encerramento enquanto o endpoint some do
+          # balanceamento, e as chamadas do web em andamento não viram 502.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.whoami.preStopSleepSeconds }}
           args:
             - --port
             - {{ .Values.whoami.containerPort | quote }}
