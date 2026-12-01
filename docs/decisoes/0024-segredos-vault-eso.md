@@ -14,7 +14,9 @@ A inicialização acontece fora do Argo CD, no `scripts/vault-init.sh`, chamado 
 `make platform`. O script faz o `vault operator init` (com recovery keys, já que o unseal
 é automático), habilita o KV v2 em `secret/` e o auth `kubernetes` em `kubernetes/`, cria
 a policy `demo-read` (leitura de `secret/data/demo/*`) e a role `external-secrets`,
-ligada ao ServiceAccount `external-secrets/external-secrets`. Ele é idempotente e guarda
+ligada ao ServiceAccount `external-secrets/external-secrets` e com `audience=vault`: o ESO
+pede o token já com essa audience, e um token do mesmo ServiceAccount emitido para outro
+destino não serve para entrar no Vault. Ele é idempotente e guarda
 a recovery key e o root token no SSM Parameter Store.
 
 O External Secrets Operator usa o ClusterSecretStore `vault`

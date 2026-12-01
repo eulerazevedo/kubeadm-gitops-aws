@@ -7,6 +7,17 @@ edição, só acelerei as esperas longas (o `make up` e o teste de carga) e junt
 Para repetir qualquer trecho, os comandos abaixo funcionam a partir da raiz do repositório,
 depois de `make up`, com `export KUBECONFIG=$PWD/.kube/config`.
 
+## Abertura e arquitetura
+
+Depois da vinheta, a arquitetura aparece em seis telas curtas:
+
+1. rede e máquinas;
+2. o que roda dentro do cluster;
+3. os serviços externos;
+4. os fluxos de requisição, entrega, observabilidade e segredos;
+5. as quatro etapas do `make up`;
+6. a tabela de requisitos do desafio.
+
 ## 1. Do zero ao HTTPS
 
 Começo mostrando o repositório e o `make help`, e confirmo que não existe nenhuma instância
@@ -62,7 +73,10 @@ onde os pods novos foram parar e o resumo do k6 (taxa de erro e p95 contra os th
 Primeiro mostro o `probe_success` do blackbox exporter e os contadores de notificação do
 Alertmanager. Em seguida zero o Deployment do frontend e espero a regra `WebForaDoAr`
 disparar, depois de 1 minuto de sonda falhando. O contador de envios ao Telegram sobe e a
-mensagem chega no celular. Ao restaurar as réplicas, chega também a mensagem de resolvido.
+mensagem chega ao Telegram. Ao restaurar as réplicas, chega também a mensagem de resolvido.
+
+Um recorte do Telegram mostra as duas mensagens que chegaram: a de disparo e a de
+resolvido, com severidade, resumo e horários de início e fim.
 
 ## 6. Logs
 
@@ -72,24 +86,44 @@ do NGINX Ingress.
 
 ## 7. CI/CD
 
-Abro os workflows e o `gh run list`. Depois mostro:
+No terminal, mostro os workflows e a trust policy do OIDC, presa aos IDs numéricos do dono
+e do repositório. Em seguida passo por um pull request de segurança real, com três
+mudanças:
 
-- a trust policy do OIDC, que restringe ao repositório, aos PRs e ao environment;
-- as actions fixadas por SHA;
-- os scanners de segurança usados;
-- os commits que o próprio pipeline faz para atualizar a tag da imagem (GitOps).
+- o `sub` imutável do OIDC na trust policy;
+- a audience `vault` obrigatória no login do External Secrets;
+- uma correção no próprio workflow de plan.
 
-## 8. Interfaces
+Todos os checks ficam verdes, inclusive o `terraform plan` com a role de leitura, e o merge
+só acontece depois disso. O Argo CD aplica a parte do cluster sozinho. No navegador,
+mostro o PR, o run do CI, o pipeline do app (build, Trivy, SBOM, SLSA, cosign, bump da
+tag, smoke pós-deploy e OWASP ZAP) e o workflow `infra` parado até alguém aprovar no
+environment `production`.
 
-Abro um navegador com perfil limpo e passo pelas interfaces:
+## 8. No navegador
 
-- o app com o cadeado do certificado;
-- o Grafana, com o painel do serviço, o tráfego entre serviços (Hubble), os recursos do
-  cluster, o Explore do Loki e a lista de regras de alerta;
-- o Argo CD, com as aplicações e a árvore de recursos do app.
+Primeiro o site numa janela comum, com cadeado, atualizando para mostrar o balanceamento.
+Depois as interfaces, todas por `kubectl port-forward` sobre o túnel SSM e nenhuma exposta
+na internet:
 
-Grafana e Argo CD são acessados por `kubectl port-forward` sobre o túnel SSM. Nenhum dos
-dois fica exposto na internet.
+- Prometheus: todos os jobs de coleta com `up = 1`, as regras de alerta e uma consulta
+  PromQL;
+- Alertmanager;
+- Grafana: painel do serviço, tráfego entre serviços pelo Hubble (com HTTP L7), recursos
+  do cluster e logs no Explore;
+- Argo CD: aplicações e árvore de recursos do app.
+
+## 9. Na nuvem
+
+No console da AWS:
+
+- as instâncias, a VPC, o NLB e o target group com os 3 workers saudáveis;
+- a zona no Route 53 e os nós gerenciados pelo SSM;
+- o Parameter Store, a chave KMS, o provedor OIDC e as roles do IAM;
+- o Budget.
+
+No Cloudflare, os quatro registros NS que delegam `kubeadm` ao Route 53. O ID da conta
+aparece desfocado.
 
 ## Encerramento
 

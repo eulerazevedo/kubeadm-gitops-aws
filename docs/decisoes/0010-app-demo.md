@@ -17,7 +17,10 @@ como serviço.
    v1.25.0. O resultado é um binário estático numa imagem distroless de poucos MB, sem
    shell. Os logs saem em JSON pelo `log/slog` e são coletados pelo Loki. No SIGTERM o
    app se marca como não pronto, espera 5 s e drena por até 20 s, para não perder
-   requisições num drain de nó ou num rollout.
+   requisições num drain de nó ou num rollout. O `whoami` não faz isso sozinho (a
+   imagem é `FROM scratch` e sai na hora), então ganhou um `preStop` com a ação nativa
+   `sleep` do kubelet. No primeiro teste de HA, sem ele, 1 requisição em 94 voltou 502
+   durante o drain; com ele, nenhuma.
 
 2. **Backend `traefik/whoami:v1.12.0` em vez de `jwilder/whoami`.** A `jwilder/whoami`
    não é atualizada desde abril de 2018 (tag `latest` no Docker Hub), não tem tags

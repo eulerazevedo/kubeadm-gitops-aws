@@ -23,9 +23,15 @@ registrada no CloudTrail.
 
 Não há access key em secret. A stack bootstrap cria duas roles:
 
-- **plan** (`ReadOnlyAccess`), que só aceita o `sub` `repo:<repo>:pull_request`;
-- **apply**, que só aceita `repo:<repo>:environment:production`. O environment exige
+- **plan** (`ReadOnlyAccess`), que só aceita o `sub` de pull request do repositório;
+- **apply**, que só aceita o `sub` do environment `production`. O environment exige
   revisão manual e só aceita a branch `main`.
+
+O GitHub emite o `sub` no formato imutável, com os IDs numéricos do dono e do repositório
+(`repo:dono@ID/nome@ID:pull_request`). A trust policy confere esse formato. Se alguém
+apagar o repositório e criar outro com o mesmo nome, os IDs mudam e a confiança não passa
+para o repositório novo. Descobri isso quando o primeiro plan em PR foi recusado pela AWS:
+a trust policy ainda esperava o formato antigo, só com o nome.
 
 A role de apply tem `AdministratorAccess`, porque a stack cria IAM, VPC e EC2. Quem a
 protege é a trust policy. Em produção o passo seguinte seria uma *permissions boundary*.

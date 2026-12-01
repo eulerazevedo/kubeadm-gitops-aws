@@ -198,7 +198,13 @@ repetir a delegação DNS no próximo `make up`.
 Há um AWS Budget de US$ 20/mês, com alerta por e-mail em 50% do gasto real e em 100% do
 previsto.
 
-**Tempo do `make up` do zero:** _medido na gravação; preenchido abaixo._
+**Tempo do `make up` do zero:** 26 min 14 s na execução gravada no vídeo. A maior parte
+vai em três esperas: as instâncias ficarem acessíveis pelo SSM, o Ansible preparar os quatro
+nós e o Argo CD convergir a plataforma até o certificado ficar pronto.
+
+O ambiente fica desligado quando não está em uso. Para avaliar, basta `make up`; o
+certificado salvo no último `make destroy` é restaurado, então o HTTPS volta válido sem
+gastar a cota do Let's Encrypt.
 
 ## Segurança
 
