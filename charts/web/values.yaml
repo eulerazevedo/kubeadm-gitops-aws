@@ -157,7 +157,7 @@ ingress:
 # ---------------------------------------------------------------------------
 # Segredo de demonstração vindo do Vault (External Secrets Operator)
 # ---------------------------------------------------------------------------
-# Desligado até a fase do Vault. Mesmo desligado, o Deployment referencia o
+# Ligado: o segredo vem do Vault (secret/demo/web). Mesmo desligado, o Deployment referencia o
 # Secret web-demo com optional: true, então o pod sobe sem ele e a página
 # mostra "não configurado".
 externalSecret:

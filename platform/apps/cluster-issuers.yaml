@@ -14,8 +14,6 @@ spec:
     repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
     targetRevision: main
     path: platform/manifests/cluster-issuers
-    directory:
-      recurse: false
   destination:
     server: https://kubernetes.default.svc
     namespace: cert-manager
