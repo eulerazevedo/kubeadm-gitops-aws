@@ -1,0 +1,22 @@
+# Versões e parâmetros do cluster. Conferidas nas fontes oficiais em 2026-11-30:
+#   Kubernetes: https://dl.k8s.io/release/stable.txt
+#   containerd.io: repositório apt oficial da Docker (noble/stable)
+kubernetes_version: "1.37.3"
+kubernetes_minor: "v1.37"
+containerd_version: "2.4.2*"
+
+pod_cidr: "10.244.0.0/16"
+service_cidr: "10.96.0.0/12"
+vpc_cidr: "10.20.0.0/16"
+
+# Repositório GitOps que o Argo CD acompanha.
+gitops_repo_url: "https://github.com/eulerazevedo/kubeadm-gitops-aws.git"
+gitops_revision: "main"
+
+# Onde o Ansible guarda dados sensíveis gerados no cluster (SSM Parameter Store).
+ssm_prefix: "/kubeadm-gitops-aws"
+aws_region: "us-east-1"
+
+# Caminho local de onde vêm os values/manifests versionados.
+repo_root: "{{ playbook_dir }}/.."
+kubeconfig_path: /etc/kubernetes/admin.conf

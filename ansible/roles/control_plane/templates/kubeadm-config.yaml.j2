@@ -1,0 +1,98 @@
+# Gerado pelo Ansible (role control_plane).
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: {{ private_ip }}
+  bindPort: 6443
+nodeRegistration:
+  name: {{ ansible_hostname }}
+  criSocket: unix:///run/containerd/containerd.sock
+  kubeletExtraArgs:
+    - name: node-ip
+      value: "{{ private_ip }}"
+# kube-proxy não é instalado: o Cilium o substitui com eBPF.
+skipPhases:
+  - addon/kube-proxy
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: v{{ kubernetes_version }}
+clusterName: kubeadm-gitops-aws
+controlPlaneEndpoint: "{{ private_ip }}:6443"
+networking:
+  podSubnet: {{ pod_cidr }}
+  serviceSubnet: {{ service_cidr }}
+apiServer:
+  # 127.0.0.1 permite usar o kubectl local através do port-forward do SSM.
+  certSANs:
+    - 127.0.0.1
+    - localhost
+    - {{ private_ip }}
+  extraArgs:
+    # Secrets criptografados em repouso no etcd.
+    - name: encryption-provider-config
+      value: /etc/kubernetes/enc/encryption-config.yaml
+    # Audit log do API server.
+    - name: audit-policy-file
+      value: /etc/kubernetes/audit/policy.yaml
+    - name: audit-log-path
+      value: /var/log/kubernetes/audit/audit.log
+    - name: audit-log-maxage
+      value: "7"
+    - name: audit-log-maxbackup
+      value: "3"
+    - name: audit-log-maxsize
+      value: "50"
+    - name: profiling
+      value: "false"
+  extraVolumes:
+    - name: enc
+      hostPath: /etc/kubernetes/enc
+      mountPath: /etc/kubernetes/enc
+      readOnly: true
+      pathType: DirectoryOrCreate
+    - name: audit-policy
+      hostPath: /etc/kubernetes/audit
+      mountPath: /etc/kubernetes/audit
+      readOnly: true
+      pathType: DirectoryOrCreate
+    - name: audit-log
+      hostPath: /var/log/kubernetes/audit
+      mountPath: /var/log/kubernetes/audit
+      readOnly: false
+      pathType: DirectoryOrCreate
+# Métricas do controller-manager, scheduler e etcd acessíveis ao Prometheus
+# (que roda nos workers). Os security groups limitam a origem aos nós.
+controllerManager:
+  extraArgs:
+    - name: bind-address
+      value: 0.0.0.0
+    - name: profiling
+      value: "false"
+scheduler:
+  extraArgs:
+    - name: bind-address
+      value: 0.0.0.0
+    - name: profiling
+      value: "false"
+etcd:
+  local:
+    extraArgs:
+      - name: listen-metrics-urls
+        value: http://0.0.0.0:2381
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+# Certificado de serving do kubelet assinado pela CA do cluster (CSR aprovado
+# pelo Ansible), para o metrics-server validar TLS sem --kubelet-insecure-tls.
+serverTLSBootstrap: true
+protectKernelDefaults: true
+readOnlyPort: 0
+systemReserved:
+  memory: 256Mi
+kubeReserved:
+  memory: 256Mi
+evictionHard:
+  memory.available: 200Mi
+  nodefs.available: 10%

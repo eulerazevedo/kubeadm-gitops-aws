@@ -1,0 +1,34 @@
+# Playbook completo: do SO cru ao Argo CD sincronizando a plataforma.
+# Idempotente: rodar de novo não muda nada num cluster já pronto.
+#   ansible-playbook site.yml              (tudo)
+#   ansible-playbook site.yml --tags base  (só uma etapa)
+
+- name: Preparar todos os nós
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - { role: base, tags: [base] }
+    - { role: containerd, tags: [containerd] }
+    - { role: kubernetes, tags: [kubernetes] }
+
+- name: Inicializar o control plane
+  hosts: control_plane
+  become: true
+  roles:
+    - { role: control_plane, tags: [control_plane] }
+
+- name: Juntar os workers ao cluster
+  hosts: workers
+  become: true
+  serial: 3
+  roles:
+    - { role: worker, tags: [worker] }
+
+- name: Rede (Cilium) e GitOps (Argo CD)
+  hosts: control_plane
+  become: true
+  roles:
+    - { role: cilium, tags: [cilium] }
+    - { role: cluster_post, tags: [cluster_post] }
+    - { role: argocd, tags: [argocd] }

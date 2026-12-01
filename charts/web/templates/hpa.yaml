@@ -1,0 +1,47 @@
+{{- /* HPA (autoscaling/v2) por CPU. Requer o metrics-server no cluster. */ -}}
+{{- $components := list
+  (dict "name" "web" "component" "frontend" "cfg" .Values.web.autoscaling "ctx" $)
+  (dict "name" "whoami" "component" "backend" "cfg" .Values.whoami.autoscaling "ctx" $)
+}}
+{{- range $components }}
+{{- if .cfg.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "web.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ .name }}
+  minReplicas: {{ .cfg.minReplicas }}
+  maxReplicas: {{ .cfg.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .cfg.targetCPUUtilizationPercentage }}
+  behavior:
+    # Sobe rápido (dobra a cada 30 s, se preciso)...
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+    # ...e desce devagar: no máximo 1 pod por minuto, após a janela de
+    # estabilização, para não oscilar com picos curtos.
+    scaleDown:
+      stabilizationWindowSeconds: {{ .cfg.scaleDownStabilizationSeconds }}
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+{{- end }}
+{{- end }}

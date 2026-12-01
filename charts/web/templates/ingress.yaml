@@ -1,0 +1,49 @@
+{{- if .Values.ingress.enabled }}
+{{- $ctx := dict "name" "web" "component" "frontend" "version" .Values.image.tag "ctx" $ -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "web.labels" $ctx | nindent 4 }}
+  annotations:
+    # cert-manager emite o certificado em {{ .Values.ingress.tlsSecretName }} a partir do ClusterIssuer.
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer | quote }}
+    # HTTP-01 no F5 NGINX: com edit-in-place, o cert-manager adiciona o path
+    # /.well-known/acme-challenge/<token> a ESTE Ingress (em vez de criar um
+    # Ingress separado para o mesmo host, que o F5 NGINX rejeitaria como
+    # colisão de host). O controller isenta esse path do redirect HTTPS
+    # enquanto o desafio está ativo, então o ssl-redirect abaixo não quebra a
+    # emissão nem a renovação.
+    acme.cert-manager.io/http01-edit-in-place: "true"
+    # Anotações do F5 NGINX Ingress Controller (prefixo nginx.org/*). As
+    # nginx.ingress.kubernetes.io/* são do ingress-nginx da comunidade e
+    # seriam ignoradas aqui.
+    nginx.org/ssl-redirect: {{ .Values.ingress.sslRedirect | quote }}
+    {{- if .Values.ingress.hsts.enabled }}
+    nginx.org/hsts: "true"
+    nginx.org/hsts-max-age: {{ .Values.ingress.hsts.maxAge | quote }}
+    nginx.org/hsts-include-subdomains: {{ .Values.ingress.hsts.includeSubdomains | quote }}
+    {{- end }}
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tlsSecretName }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http
+{{- end }}

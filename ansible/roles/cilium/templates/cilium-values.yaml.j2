@@ -1,0 +1,65 @@
+# Gerado pelo Ansible (role cilium).
+# Cilium substitui o kube-proxy (eBPF), aplica NetworkPolicies e, com o
+# Hubble, dá visibilidade do tráfego entre serviços (métricas L3-L7).
+kubeProxyReplacement: true
+k8sServiceHost: {{ private_ip }}
+k8sServicePort: 6443
+
+ipam:
+  mode: cluster-pool
+  operator:
+    clusterPoolIPv4PodCIDRList: ["{{ pod_cidr }}"]
+    clusterPoolIPv4MaskSize: 24
+
+routingMode: tunnel
+tunnelProtocol: vxlan
+
+# Pods que não são da rede do host saem mascarados com o IP do nó.
+bpf:
+  masquerade: true
+
+operator:
+  replicas: 1
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits: { memory: 192Mi }
+  prometheus:
+    enabled: true
+    serviceMonitor:
+      enabled: {{ prometheus_crds_present | lower }}
+
+resources:
+  requests: { cpu: 50m, memory: 160Mi }
+  limits: { memory: 512Mi }
+
+prometheus:
+  enabled: true
+  serviceMonitor:
+    enabled: {{ prometheus_crds_present | lower }}
+    labels:
+      release: kube-prometheus-stack
+
+hubble:
+  enabled: true
+  relay:
+    enabled: true
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 96Mi }
+  ui:
+    enabled: false
+  metrics:
+    enableOpenMetrics: true
+    # Métricas de tráfego entre workloads (inclui HTTP do app -> whoami).
+    enabled:
+      - dns
+      - drop
+      - tcp
+      - flow
+      - port-distribution
+      - icmp
+      - "httpV2:exemplars=true;labelsContext=source_ip,source_namespace,source_workload,destination_ip,destination_namespace,destination_workload,traffic_direction"
+    serviceMonitor:
+      enabled: {{ prometheus_crds_present | lower }}
+      labels:
+        release: kube-prometheus-stack

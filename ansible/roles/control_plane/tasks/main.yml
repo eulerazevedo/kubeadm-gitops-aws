@@ -1,0 +1,101 @@
+# kubeadm init com criptografia de Secrets no etcd e audit log.
+
+- name: Diretórios de configuração do API server
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - /etc/kubernetes/enc
+    - /etc/kubernetes/audit
+    - /var/log/kubernetes/audit
+
+- name: Verificar se a chave de criptografia já existe
+  ansible.builtin.stat:
+    path: /etc/kubernetes/enc/encryption-config.yaml
+  register: enc_cfg
+
+# A chave é gerada no próprio nó e nunca sai dele (não passa pelo Ansible
+# controller nem pelo Git). Sem ela, os Secrets no etcd são ilegíveis.
+- name: Gerar a configuração de criptografia (uma vez)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    KEY=$(head -c 32 /dev/urandom | base64)
+    umask 077
+    cat > /etc/kubernetes/enc/encryption-config.yaml <<EOF
+    apiVersion: apiserver.config.k8s.io/v1
+    kind: EncryptionConfiguration
+    resources:
+      - resources: ["secrets"]
+        providers:
+          - secretbox:
+              keys:
+                - name: key1
+                  secret: ${KEY}
+          - identity: {}
+    EOF
+  args:
+    executable: /bin/bash
+  when: not enc_cfg.stat.exists
+  changed_when: true
+
+- name: Política de auditoria
+  ansible.builtin.copy:
+    src: audit-policy.yaml
+    dest: /etc/kubernetes/audit/policy.yaml
+    mode: "0600"
+
+- name: Configuração do kubeadm
+  ansible.builtin.template:
+    src: kubeadm-config.yaml.j2
+    dest: /etc/kubernetes/kubeadm-config.yaml
+    mode: "0600"
+
+- name: Verificar se o cluster já foi inicializado
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: admin_conf
+
+- name: kubeadm init
+  ansible.builtin.command: kubeadm init --config /etc/kubernetes/kubeadm-config.yaml --upload-certs
+  when: not admin_conf.stat.exists
+  changed_when: true
+
+- name: kubeconfig do root no control plane
+  ansible.builtin.file:
+    path: /root/.kube
+    state: directory
+    mode: "0700"
+
+- name: Copiar admin.conf para o root
+  ansible.builtin.copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: true
+    mode: "0600"
+
+- name: Aguardar o API server responder
+  ansible.builtin.command: kubectl get --raw=/readyz
+  register: readyz
+  retries: 30
+  delay: 5
+  until: readyz.rc == 0
+  changed_when: false
+
+- name: Instalar o Helm no control plane (usado para Cilium e Argo CD)
+  ansible.builtin.shell: |
+    set -o pipefail
+    curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
+  args:
+    executable: /bin/bash
+    creates: /usr/local/bin/helm
+
+- name: Gerar comando de join para os workers
+  ansible.builtin.command: kubeadm token create --print-join-command --ttl 30m
+  register: join_cmd
+  changed_when: false
+
+- name: Guardar o comando de join como fato
+  ansible.builtin.set_fact:
+    kubeadm_join_command: "{{ join_cmd.stdout }}"
+  no_log: true

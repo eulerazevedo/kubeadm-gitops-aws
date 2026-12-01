@@ -1,0 +1,27 @@
+# kubeadm join, usando o token gerado no control plane nesta mesma execução.
+
+- name: Verificar se o nó já faz parte do cluster
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: kubelet_conf
+
+- name: kubeadm join
+  ansible.builtin.command: >-
+    {{ hostvars[groups['control_plane'][0]].kubeadm_join_command }}
+    --node-name {{ ansible_hostname }}
+  when: not kubelet_conf.stat.exists
+  changed_when: true
+  no_log: true
+
+- name: Rotular o nó como worker e registrar a zona
+  ansible.builtin.command: >-
+    kubectl label node {{ ansible_hostname }} --overwrite
+    node-role.kubernetes.io/worker=
+    topology.kubernetes.io/zone={{ zone }}
+    topology.kubernetes.io/region={{ aws_region }}
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  register: label_result
+  changed_when: "'not labeled' not in label_result.stdout"
+  retries: 10
+  delay: 6
+  until: label_result.rc == 0

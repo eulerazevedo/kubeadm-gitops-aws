@@ -1,0 +1,28 @@
+{{- /*
+PodDisruptionBudget: durante "kubectl drain" (upgrade de nó, por exemplo) o
+Kubernetes só despeja um pod se continuarem minAvailable pods prontos.
+*/ -}}
+{{- $components := list
+  (dict "name" "web" "component" "frontend" "cfg" .Values.web.pdb "ctx" $)
+  (dict "name" "whoami" "component" "backend" "cfg" .Values.whoami.pdb "ctx" $)
+}}
+{{- range $components }}
+{{- if .cfg.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "web.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .cfg.minAvailable }}
+  # Pods que ainda não ficaram prontos podem ser despejados sem consumir o
+  # orçamento; evita que um pod travado bloqueie o drain.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "web.selectorLabels" . | nindent 6 }}
+{{- end }}
+{{- end }}

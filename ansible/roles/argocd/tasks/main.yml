@@ -1,0 +1,40 @@
+# Instala o Argo CD e aplica a Application raiz. Daqui em diante, tudo o que
+# roda no cluster vem do Git (app-of-apps em platform/apps).
+
+- name: Versão do chart do Argo CD (tabela única em platform/versions.yaml)
+  ansible.builtin.set_fact:
+    argocd_chart_version: "{{ (lookup('file', repo_root + '/platform/versions.yaml') | from_yaml).components.argocd.version }}"
+
+- name: Copiar values e Application raiz para o control plane
+  ansible.builtin.copy:
+    src: "{{ repo_root }}/platform/{{ item.src }}"
+    dest: "/etc/kubernetes/{{ item.dest }}"
+    mode: "0600"
+  loop:
+    - { src: argocd/values.yaml, dest: argocd-values.yaml }
+    - { src: root.yaml, dest: argocd-root.yaml }
+
+- name: Repositório Helm do Argo
+  kubernetes.core.helm_repository:
+    name: argo
+    repo_url: https://argoproj.github.io/argo-helm
+    binary_path: /usr/local/bin/helm
+
+- name: Instalar/atualizar o Argo CD
+  kubernetes.core.helm:
+    name: argocd
+    chart_ref: argo/argo-cd
+    chart_version: "{{ argocd_chart_version }}"
+    release_namespace: argocd
+    create_namespace: true
+    values_files: [/etc/kubernetes/argocd-values.yaml]
+    kubeconfig: "{{ kubeconfig_path }}"
+    binary_path: /usr/local/bin/helm
+    update_repo_cache: true
+    wait: true
+    wait_timeout: 10m0s
+
+- name: Aplicar a Application raiz (app-of-apps)
+  ansible.builtin.command: kubectl apply -f /etc/kubernetes/argocd-root.yaml
+  register: root_app
+  changed_when: "'unchanged' not in root_app.stdout"

@@ -1,0 +1,24 @@
+{{- /* Services ClusterIP. Ambos expõem a porta 80 (nome "http") e apontam para a porta do container. */ -}}
+{{- $components := list
+  (dict "name" "web" "component" "frontend" "version" .Values.image.tag "port" .Values.web.containerPort "ctx" $)
+  (dict "name" "whoami" "component" "backend" "version" .Values.whoami.image.tag "port" .Values.whoami.containerPort "ctx" $)
+}}
+{{- range $components }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "web.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "web.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+{{- end }}

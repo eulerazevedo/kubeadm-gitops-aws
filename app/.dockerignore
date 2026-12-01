@@ -1,0 +1,7 @@
+# Contexto de build mínimo: só o código Go e os arquivos embutidos.
+*
+!go.mod
+!go.sum
+!*.go
+!web/
+*_test.go

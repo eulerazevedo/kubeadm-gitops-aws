@@ -1,0 +1,66 @@
+# --- Material privado (nunca vai para o GitHub) ---
+docs/desafio.pdf
+*.pdf
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+graphify-out/
+
+# --- Segredos e credenciais ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+kubeconfig
+*.kubeconfig
+.kube/
+secrets/
+*.secret.yaml
+vault-init*.json
+
+# --- Terraform ---
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+backend.hcl
+
+# --- Ansible ---
+ansible/inventory/*.yml
+!ansible/inventory/*.example.yml
+*.retry
+.ansible/
+
+# --- Go / build ---
+app/bin/
+app/dist/
+*.test
+coverage.out
+
+# --- Vídeo e gravações (arquivos grandes ficam fora do Git) ---
+video/raw/
+video/out/
+*.cast
+*.mp4
+*.mov
+*.gif
+
+# --- SO / editores ---
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,62 @@
+# containerd do repositório oficial da Docker (versão 2.x; o pacote do Ubuntu
+# fica para trás). Configurado com cgroup do systemd, como o kubelet espera.
+
+- name: Chave do repositório da Docker
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Repositório da Docker
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+    filename: docker
+    state: present
+
+- name: Instalar containerd
+  ansible.builtin.apt:
+    name: "containerd.io={{ containerd_version }}"
+    state: present
+    update_cache: true
+
+- name: Segurar a versão do containerd
+  ansible.builtin.dpkg_selections:
+    name: containerd.io
+    selection: hold
+
+- name: Verificar se a configuração já foi gerada
+  ansible.builtin.stat:
+    path: /etc/containerd/config.toml
+  register: containerd_cfg
+
+- name: Ler a configuração atual
+  ansible.builtin.slurp:
+    src: /etc/containerd/config.toml
+  register: containerd_cfg_content
+  when: containerd_cfg.stat.exists
+
+- name: Gerar a configuração padrão (o pacote vem com o plugin CRI desligado)
+  ansible.builtin.shell: containerd config default > /etc/containerd/config.toml
+  when: >
+    not containerd_cfg.stat.exists or
+    'SystemdCgroup' not in (containerd_cfg_content.content | default('') | b64decode)
+  changed_when: true
+  notify: Reiniciar containerd
+
+- name: Usar cgroup do systemd no runc
+  ansible.builtin.replace:
+    path: /etc/containerd/config.toml
+    regexp: 'SystemdCgroup = false'
+    replace: 'SystemdCgroup = true'
+  notify: Reiniciar containerd
+
+- name: containerd ativo
+  ansible.builtin.systemd_service:
+    name: containerd
+    enabled: true
+    state: started
+
+- name: Aplicar reinício pendente antes do kubeadm
+  ansible.builtin.meta: flush_handlers

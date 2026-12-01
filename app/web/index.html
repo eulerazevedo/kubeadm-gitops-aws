@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kubeadm-gitops-aws</title>
+<meta name="description" content="Demonstração: cliente → NGINX → app → whoami em um cluster kubeadm na AWS gerido por GitOps.">
+<link rel="preconnect" href="https://api.fontshare.com">
+<link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@800,700,500&amp;f[]=satoshi@700,500,400&amp;display=swap">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<main class="wrap">
+  <header class="hero">
+    <div class="badges">
+      <span class="badge teal">kubeadm</span>
+      <span class="badge purple">Argo CD</span>
+      <span class="badge teal">F5 NGINX</span>
+      <span class="badge purple">Vault</span>
+    </div>
+    <h1>kubeadm-gitops-aws</h1>
+    <p class="lead">Cada requisição percorre o caminho abaixo. Atualize a página (ou ligue a atualização automática) para ver o balanceamento entre os pods de cada camada.</p>
+    <ol class="flow" aria-label="Fluxo da requisição">
+      <li>cliente</li>
+      <li>F5 NGINX Ingress</li>
+      <li class="hl">web</li>
+      <li class="hl2">whoami</li>
+    </ol>
+  </header>
+
+  <section class="grid">
+    <article class="card">
+      <h2><span class="dot teal"></span>Pod do app (web)</h2>
+      <dl>
+        <dt>Pod</dt><dd data-f="app.pod">{{.App.Pod}}</dd>
+        <dt>IP do pod</dt><dd data-f="app.ip">{{or .App.IP "—"}}</dd>
+        <dt>Nó</dt><dd data-f="app.node">{{or .App.Node "—"}}</dd>
+        <dt>Versão</dt><dd><code data-f="app.version">{{.App.Version}}</code></dd>
+      </dl>
+    </article>
+
+    <article class="card">
+      <h2><span class="dot purple"></span>Pod do backend (whoami)</h2>
+      <dl>
+        <dt>Pod</dt><dd data-f="backend.pod">{{or .Backend.Pod "—"}}</dd>
+        <dt>IP do pod</dt><dd data-f="backend.ip">{{or .Backend.IP "—"}}</dd>
+        <dt>Status</dt><dd data-f="backend.status">{{if .Backend.Error}}erro{{else}}{{.Backend.Status}}{{end}}</dd>
+        <dt>Latência interna</dt><dd><span data-f="backend.latency_ms">{{printf "%.2f" .Backend.LatencyMS}}</span> ms</dd>
+      </dl>
+      {{if .Backend.Error}}<p class="err">{{.Backend.Error}}</p>{{end}}
+    </article>
+
+    <article class="card">
+      <h2><span class="dot teal"></span>Requisição</h2>
+      <dl>
+        <dt>X-Forwarded-For</dt><dd data-f="client.x_forwarded_for">{{or .Client.ForwardedFor "—"}}</dd>
+        <dt>X-Real-IP</dt><dd data-f="client.x_real_ip">{{or .Client.RealIP "—"}}</dd>
+        <dt>X-Forwarded-Proto</dt><dd data-f="client.x_forwarded_proto">{{or .Client.ForwardedProto "—"}}</dd>
+      </dl>
+    </article>
+
+    <article class="card">
+      <h2><span class="dot purple"></span>Segredo do Vault</h2>
+      <p class="secret" data-f="demo_message">{{.DemoMessage}}</p>
+      <p class="muted small">Lido do Vault pelo External Secrets Operator e entregue ao pod como variável de ambiente.</p>
+    </article>
+  </section>
+
+  <section class="card wide">
+    <div class="row">
+      <h2>Balanceamento</h2>
+      <button id="toggle" type="button" class="btn" aria-pressed="false">Atualização automática: desligada</button>
+    </div>
+    <p class="muted small">Com a atualização ligada, a página consulta <code>/api/whoami</code> a cada 2 s e conta quantas vezes cada pod respondeu.</p>
+    <div class="tally">
+      <div><h3>web</h3><ul id="tally-app"></ul></div>
+      <div><h3>whoami</h3><ul id="tally-backend"></ul></div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>Resposta crua do whoami</h2>
+    <pre>{{or .Raw "(sem resposta)"}}</pre>
+  </section>
+
+  <footer class="foot muted small">
+    <a href="/api/whoami">/api/whoami</a> · <a href="/metrics">/metrics</a> · <a href="https://github.com/eulerazevedo/kubeadm-gitops-aws" rel="noopener">GitHub</a>
+  </footer>
+</main>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

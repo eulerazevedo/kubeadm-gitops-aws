@@ -1,0 +1,198 @@
+# Valores do chart "web" (namespace demo).
+#
+# Dois serviços:
+#   - web:    frontend público (app Go deste repositório), atrás do Ingress.
+#   - whoami: backend interno (ClusterIP), só acessível pelo web.
+#
+# Fluxo: cliente → F5 NGINX Ingress → Service web:80 → pod web:8080
+#        → Service whoami:80 → pod whoami:8080
+
+# ---------------------------------------------------------------------------
+# Imagem do frontend (web)
+# ---------------------------------------------------------------------------
+image:
+  repository: ghcr.io/eulerazevedo/kubeadm-gitops-aws
+  # A CI reescreve esta linha com o SHA do commit (ver "Atualização da tag
+  # pela CI" no README do chart)
+  # e faz commit; o Argo CD detecta a mudança e sincroniza. "dev" é só o valor
+  # inicial, antes do primeiro build: evitamos "latest" porque é mutável e
+  # torna o estado do Git ambíguo.
+  tag: "dev"
+  pullPolicy: IfNotPresent
+
+# Segredos de pull, se o pacote no GHCR for privado (o padrão é público).
+imagePullSecrets: []
+
+# ---------------------------------------------------------------------------
+# Frontend (web)
+# ---------------------------------------------------------------------------
+web:
+  # Usado só quando o HPA está desligado; com HPA, quem controla é ele.
+  replicas: 3
+
+  # Porta do container (env PORT do app).
+  containerPort: 8080
+
+  # URL do backend interno. O Service whoami escuta na 80.
+  whoamiURL: http://whoami:80
+
+  # Nível de log do slog: debug, info, warn, error.
+  logLevel: info
+
+  # Desligamento gracioso: ao receber SIGTERM o app passa a responder 503 no
+  # /readyz, espera shutdownDelay (para o endpoint sair do Service e do
+  # upstream do NGINX) e então dá até shutdownTimeout para concluir as
+  # requisições em andamento. A soma precisa caber em
+  # terminationGracePeriodSeconds.
+  shutdownDelay: 5s
+  shutdownTimeout: 20s
+  terminationGracePeriodSeconds: 30
+
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      # Sem limite de CPU de propósito: evita throttling do CFS; o request
+      # garante o agendamento e o HPA trabalha sobre ele.
+      memory: 96Mi
+
+  # HPA (autoscaling/v2) sobre utilização de CPU em relação ao request.
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 9
+    targetCPUUtilizationPercentage: 60
+    # Janela de estabilização para reduzir réplicas (evita "flapping").
+    scaleDownStabilizationSeconds: 300
+
+  # Com 3 réplicas, mantém ao menos 2 durante drains e upgrades de nó.
+  pdb:
+    enabled: true
+    minAvailable: 2
+
+  # Variáveis extras (lista no formato do Kubernetes).
+  extraEnv: []
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Backend (whoami)
+# ---------------------------------------------------------------------------
+whoami:
+  image:
+    # jwilder/whoami está sem atualização desde 2018; usamos traefik/whoami,
+    # mantido e multi-arch (ver docs/decisoes/0010-app-demo.md).
+    repository: traefik/whoami
+    tag: "v1.12.0"
+    pullPolicy: IfNotPresent
+
+  replicas: 3
+
+  # O processo escuta numa porta alta (>1024) para rodar sem root e sem
+  # capability NET_BIND_SERVICE; o Service expõe a 80.
+  containerPort: 8080
+
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 48Mi
+
+  # HPA opcional para o backend (desligado por padrão).
+  autoscaling:
+    enabled: false
+    minReplicas: 3
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 60
+    scaleDownStabilizationSeconds: 300
+
+  pdb:
+    enabled: true
+    minAvailable: 2
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Distribuição dos pods (aplicada aos dois serviços)
+# ---------------------------------------------------------------------------
+# ScheduleAnyway: o spread é uma preferência, não uma trava. Com DoNotSchedule
+# um drain em cluster pequeno poderia deixar pods Pending.
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  whenUnsatisfiable: ScheduleAnyway
+  topologyKeys:
+    - kubernetes.io/hostname
+    - topology.kubernetes.io/zone
+
+# ---------------------------------------------------------------------------
+# Ingress (F5 NGINX Ingress Controller + cert-manager)
+# ---------------------------------------------------------------------------
+ingress:
+  enabled: true
+  className: nginx
+  host: kubeadm.eulerazevedo.eng.br
+  tlsSecretName: web-tls
+  # ClusterIssuer do cert-manager. Use letsencrypt-staging durante os testes
+  # para não esbarrar no rate limit do Let's Encrypt.
+  clusterIssuer: letsencrypt-prod
+  # Redireciona HTTP → HTTPS (nginx.org/ssl-redirect). O desafio HTTP-01
+  # continua funcionando em HTTP graças ao edit-in-place (ver template).
+  sslRedirect: true
+  hsts:
+    enabled: true
+    # 1 ano. Comece menor (ex.: 300) se ainda estiver validando o TLS: o
+    # navegador memoriza o HSTS e recusa HTTP/certificado inválido.
+    maxAge: 31536000
+    includeSubdomains: false
+  # Anotações adicionais (nginx.org/*).
+  annotations: {}
+
+# ---------------------------------------------------------------------------
+# Segredo de demonstração vindo do Vault (External Secrets Operator)
+# ---------------------------------------------------------------------------
+# Desligado até a fase do Vault. Mesmo desligado, o Deployment referencia o
+# Secret web-demo com optional: true, então o pod sobe sem ele e a página
+# mostra "não configurado".
+externalSecret:
+  enabled: false
+  secretStoreKind: ClusterSecretStore
+  secretStoreName: vault
+  refreshInterval: 1h
+  targetSecretName: web-demo
+  remoteKey: demo/web
+  remoteProperty: message
+
+# ---------------------------------------------------------------------------
+# Observabilidade
+# ---------------------------------------------------------------------------
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  # O Prometheus do kube-prometheus-stack seleciona ServiceMonitors por este label.
+  labels:
+    release: kube-prometheus-stack
+
+# ---------------------------------------------------------------------------
+# NetworkPolicies (default-deny + liberações explícitas)
+# ---------------------------------------------------------------------------
+networkPolicy:
+  enabled: true
+  # Namespaces de onde o web aceita tráfego (label kubernetes.io/metadata.name).
+  ingressControllerNamespace: nginx-ingress
+  monitoringNamespace: monitoring
+  # DNS do cluster (CoreDNS).
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  # Libera o NGINX até o pod solver do cert-manager (HTTP-01), que é criado
+  # neste namespace enquanto um desafio está ativo.
+  allowAcmeSolver: true

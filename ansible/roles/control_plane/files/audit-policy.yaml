@@ -1,0 +1,45 @@
+# Política de auditoria: registra quem fez o quê, sem guardar conteúdo de
+# Secrets e sem o ruído de health checks e leituras do próprio sistema.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - RequestReceived
+rules:
+  # Ruído: probes e endpoints de saúde.
+  - level: None
+    nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/version", "/metrics"]
+  # Ruído: leituras de nós, kubelets e controllers do sistema.
+  - level: None
+    users: ["system:kube-proxy", "system:apiserver"]
+  - level: None
+    userGroups: ["system:nodes"]
+    verbs: ["get", "list", "watch"]
+  - level: None
+    verbs: ["watch"]
+  - level: None
+    resources:
+      - group: ""
+        resources: ["events"]
+      - group: coordination.k8s.io
+        resources: ["leases"]
+  # Segredos e tokens: só metadados (nunca o conteúdo).
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps", "serviceaccounts/token"]
+      - group: authentication.k8s.io
+        resources: ["tokenreviews"]
+  # exec/attach/port-forward: acesso interativo a pods.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+  # Mudanças em RBAC com corpo da requisição.
+  - level: RequestResponse
+    verbs: ["create", "update", "patch", "delete"]
+    resources:
+      - group: rbac.authorization.k8s.io
+  # Demais escritas: metadados.
+  - level: Metadata
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+  - level: None

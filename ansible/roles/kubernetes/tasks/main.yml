@@ -1,0 +1,46 @@
+# kubelet, kubeadm e kubectl do repositório oficial pkgs.k8s.io, versão fixa e
+# segurada no apt (upgrade de cluster é deliberado, nunca acidental).
+
+- name: Chave do repositório do Kubernetes
+  ansible.builtin.shell: |
+    set -o pipefail
+    curl -fsSL https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor }}/deb/Release.key \
+      | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  args:
+    executable: /bin/bash
+    creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+- name: Repositório do Kubernetes
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
+      https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor }}/deb/ /
+    filename: kubernetes
+    state: present
+
+- name: Instalar kubelet, kubeadm e kubectl
+  ansible.builtin.apt:
+    name:
+      - "kubelet={{ kubernetes_version }}-*"
+      - "kubeadm={{ kubernetes_version }}-*"
+      - "kubectl={{ kubernetes_version }}-*"
+    state: present
+    update_cache: true
+
+- name: Segurar as versões
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: [kubelet, kubeadm, kubectl]
+
+- name: kubelet usa o IP privado do nó
+  ansible.builtin.copy:
+    dest: /etc/default/kubelet
+    mode: "0644"
+    content: |
+      KUBELET_EXTRA_ARGS=--node-ip={{ private_ip }}
+
+- name: kubelet habilitado
+  ansible.builtin.systemd_service:
+    name: kubelet
+    enabled: true

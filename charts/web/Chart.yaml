@@ -1,0 +1,24 @@
+apiVersion: v2
+name: web
+description: >-
+  App de demonstração do kubeadm-gitops-aws: frontend "web" (Go) e backend
+  interno "whoami", com Ingress F5 NGINX + cert-manager, HPA, PDB,
+  NetworkPolicies, ServiceMonitor e segredo vindo do Vault via External Secrets.
+type: application
+# Versão do chart (SemVer). A versão da imagem do app fica em values.yaml
+# (image.tag), reescrita pela CI a cada commit; por isso appVersion não é usado
+# como fonte da tag.
+version: 0.1.0
+appVersion: "dev"
+home: https://github.com/eulerazevedo/kubeadm-gitops-aws
+sources:
+  - https://github.com/eulerazevedo/kubeadm-gitops-aws/tree/main/app
+  - https://github.com/traefik/whoami
+maintainers:
+  - name: Euler Azevedo
+    url: https://github.com/eulerazevedo
+keywords:
+  - kubeadm
+  - gitops
+  - argocd
+  - demo

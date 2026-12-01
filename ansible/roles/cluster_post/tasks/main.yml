@@ -1,0 +1,98 @@
+# Ajustes pós-join: certificados de serving dos kubelets e Secrets que a
+# plataforma espera encontrar antes do Argo CD sincronizar.
+
+# serverTLSBootstrap: cada kubelet pede um certificado de serving à CA do
+# cluster. O kube-controller-manager não aprova esse tipo de CSR sozinho,
+# então aprovamos aqui, só os do signer kubelet-serving vindos de nós.
+- name: Aprovar CSRs de serving dos kubelets
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl get csr -o json \
+      | jq -r '.items[]
+          | select(.spec.signerName=="kubernetes.io/kubelet-serving")
+          | select(.spec.username | startswith("system:node:"))
+          | select((.status.conditions // []) | length == 0)
+          | .metadata.name' \
+      | xargs -r kubectl certificate approve
+  args:
+    executable: /bin/bash
+  register: csr_approve
+  changed_when: csr_approve.stdout | length > 0
+  retries: 6
+  delay: 10
+  until: csr_approve.rc == 0
+
+- name: Namespaces que recebem Secrets antes do GitOps
+  ansible.builtin.shell: |
+    kubectl create namespace {{ item }} --dry-run=client -o yaml | kubectl apply -f -
+  loop: [monitoring, argocd]
+  register: ns_result
+  changed_when: "'created' in ns_result.stdout"
+
+# --- Senha do Grafana: gerada uma vez e guardada no SSM Parameter Store -------
+- name: Ler a senha do Grafana no SSM (se existir)
+  ansible.builtin.command: >-
+    aws ssm get-parameter --region {{ aws_region }} --with-decryption
+    --name {{ ssm_prefix }}/grafana/admin-password --query Parameter.Value --output text
+  delegate_to: localhost
+  become: false
+  register: grafana_pw
+  failed_when: false
+  changed_when: false
+  no_log: true
+
+- name: Gerar e guardar a senha do Grafana no SSM
+  ansible.builtin.shell: |
+    set -o pipefail
+    PW=$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-24)
+    aws ssm put-parameter --region {{ aws_region }} --type SecureString \
+      --name {{ ssm_prefix }}/grafana/admin-password --value "$PW" --overwrite >/dev/null
+    echo "$PW"
+  args:
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  register: grafana_pw_new
+  when: grafana_pw.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Secret grafana-admin
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl -n monitoring create secret generic grafana-admin \
+      --from-literal=admin-user=admin \
+      --from-literal=admin-password="$PW" \
+      --dry-run=client -o yaml | kubectl apply -f -
+  args:
+    executable: /bin/bash
+  environment:
+    PW: "{{ (grafana_pw_new.stdout if grafana_pw.rc != 0 else grafana_pw.stdout) | trim }}"
+  register: grafana_secret
+  changed_when: "'configured' in grafana_secret.stdout or 'created' in grafana_secret.stdout"
+  no_log: true
+
+# --- Telegram do Alertmanager: token e chat id vêm do arquivo local -----------
+- name: Ler as credenciais do Telegram (arquivo local, fora do Git)
+  ansible.builtin.set_fact:
+    telegram_env: "{{ lookup('ansible.builtin.file', telegram_env_file, errors='ignore') | default('', true) }}"
+  vars:
+    telegram_env_file: "{{ lookup('env', 'HOME') }}/.config/kubeadm-gitops-aws/telegram.env"
+  no_log: true
+
+- name: Secret alertmanager-telegram
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl -n monitoring create secret generic alertmanager-telegram \
+      --from-literal=bot-token="$TOKEN" \
+      --from-literal=chat-id="$CHAT" \
+      --dry-run=client -o yaml | kubectl apply -f -
+  args:
+    executable: /bin/bash
+  environment:
+    TOKEN: "{{ telegram_env | regex_search('TELEGRAM_BOT_TOKEN=(.*)', '\\1') | first | default('') | trim }}"
+    CHAT: "{{ telegram_env | regex_search('TELEGRAM_CHAT_ID=(.*)', '\\1') | first | default('') | trim }}"
+  when: "'TELEGRAM_BOT_TOKEN=' in telegram_env"
+  register: tg_secret
+  changed_when: "'configured' in tg_secret.stdout or 'created' in tg_secret.stdout"
+  no_log: true

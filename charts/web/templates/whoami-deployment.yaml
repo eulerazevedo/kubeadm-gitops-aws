@@ -1,0 +1,81 @@
+{{- $ctx := dict "name" "whoami" "component" "backend" "version" .Values.whoami.image.tag "ctx" $ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whoami
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "web.labels" $ctx | nindent 4 }}
+spec:
+  {{- if not .Values.whoami.autoscaling.enabled }}
+  replicas: {{ .Values.whoami.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "web.selectorLabels" $ctx | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "web.labels" $ctx | nindent 8 }}
+    spec:
+      serviceAccountName: whoami
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        # A imagem traefik/whoami é FROM scratch e não define USER: fixamos
+        # um UID sem privilégios (nobody).
+        {{- include "web.podSecurityContext" 65534 | nindent 8 }}
+      {{- include "web.topologySpread" $ctx | trim | nindent 6 }}
+      containers:
+        - name: whoami
+          image: "{{ .Values.whoami.image.repository }}:{{ .Values.whoami.image.tag }}"
+          imagePullPolicy: {{ .Values.whoami.image.pullPolicy }}
+          args:
+            - --port
+            - {{ .Values.whoami.containerPort | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.whoami.containerPort }}
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 15
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          resources:
+            {{- toYaml .Values.whoami.resources | nindent 12 }}
+          securityContext:
+            {{- include "web.containerSecurityContext" . | nindent 12 }}
+      {{- with .Values.whoami.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.whoami.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.whoami.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
