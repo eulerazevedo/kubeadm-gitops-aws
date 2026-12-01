@@ -17,18 +17,38 @@
     repo_url: https://helm.cilium.io
     binary_path: /usr/local/bin/helm
 
+- name: Atualizar o índice do repositório cilium
+  ansible.builtin.command: helm repo update cilium
+  changed_when: false
+
+- name: Chart instalado do Cilium
+  ansible.builtin.shell: |
+    set -o pipefail
+    helm -n kube-system list --filter '^cilium$' -o json | jq -r '.[0].chart // ""'
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: cilium_helm_atual
+  changed_when: false
+
+# CLI do Helm em vez do módulo kubernetes.core.helm: a versão atual do módulo
+# (6.6.0) emite um aviso de depreciação a cada execução, sobre um valor de
+# retorno que não usamos. O upgrade só roda quando a versão do chart ou os
+# values mudam, então a tarefa continua idempotente.
 - name: Instalar/atualizar o Cilium
-  kubernetes.core.helm:
-    name: cilium
-    chart_ref: cilium/cilium
-    chart_version: "{{ cilium_chart_version }}"
-    release_namespace: kube-system
-    values_files: [/etc/kubernetes/cilium-values.yaml]
-    kubeconfig: "{{ kubeconfig_path }}"
-    binary_path: /usr/local/bin/helm
-    update_repo_cache: true
-    wait: true
-    wait_timeout: 10m0s
+  ansible.builtin.command: >-
+    helm upgrade --install cilium cilium/cilium
+    --version {{ cilium_chart_version }}
+    --namespace kube-system
+    --values /etc/kubernetes/cilium-values.yaml
+    --wait --timeout 10m
+  when: >-
+    cilium_helm_atual.stdout != 'cilium-' ~ cilium_chart_version
+    or cilium_values is changed
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: true
   # Falhas passageiras no download do chart não devem derrubar o playbook.
   register: cilium_helm
   retries: 5

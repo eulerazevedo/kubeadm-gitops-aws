@@ -13,6 +13,7 @@
   loop:
     - { src: argocd/values.yaml, dest: argocd-values.yaml }
     - { src: root.yaml, dest: argocd-root.yaml }
+  register: argocd_files
 
 - name: Repositório Helm do Argo
   kubernetes.core.helm_repository:
@@ -20,19 +21,38 @@
     repo_url: https://argoproj.github.io/argo-helm
     binary_path: /usr/local/bin/helm
 
+- name: Atualizar o índice do repositório argo
+  ansible.builtin.command: helm repo update argo
+  changed_when: false
+
+- name: Chart instalado do Argo CD
+  ansible.builtin.shell: |
+    set -o pipefail
+    helm -n argocd list --filter '^argocd$' -o json | jq -r '.[0].chart // ""'
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: argocd_helm_atual
+  changed_when: false
+
+# CLI do Helm em vez do módulo kubernetes.core.helm: a versão atual do módulo
+# (6.6.0) emite um aviso de depreciação a cada execução, sobre um valor de
+# retorno que não usamos. O upgrade só roda quando a versão do chart ou os
+# values mudam, então a tarefa continua idempotente.
 - name: Instalar/atualizar o Argo CD
-  kubernetes.core.helm:
-    name: argocd
-    chart_ref: argo/argo-cd
-    chart_version: "{{ argocd_chart_version }}"
-    release_namespace: argocd
-    create_namespace: true
-    values_files: [/etc/kubernetes/argocd-values.yaml]
-    kubeconfig: "{{ kubeconfig_path }}"
-    binary_path: /usr/local/bin/helm
-    update_repo_cache: true
-    wait: true
-    wait_timeout: 10m0s
+  ansible.builtin.command: >-
+    helm upgrade --install argocd argo/argo-cd
+    --version {{ argocd_chart_version }}
+    --namespace argocd --create-namespace
+    --values /etc/kubernetes/argocd-values.yaml
+    --wait --timeout 10m
+  when: >-
+    argocd_helm_atual.stdout != 'argo-cd-' ~ argocd_chart_version
+    or argocd_files is changed
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: true
   # O download dos charts publicados no GitHub Releases falha de vez em quando
   # com "jwt:expired" (URL assinada do CDN). Uma nova tentativa resolve.
   register: argocd_helm

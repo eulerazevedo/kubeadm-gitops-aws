@@ -8,14 +8,14 @@
 - name: Executar kubeadm join
   ansible.builtin.command: >-
     {{ hostvars[groups['control_plane'][0]].control_plane_kubeadm_join_command }}
-    --node-name {{ ansible_hostname }}
+    --node-name {{ ansible_facts['hostname'] }}
   when: not worker_kubelet_conf.stat.exists
   changed_when: true
   no_log: true
 
 - name: Rotular o nó como worker e registrar a zona
   ansible.builtin.command: >-
-    kubectl label node {{ ansible_hostname }} --overwrite
+    kubectl label node {{ ansible_facts['hostname'] }} --overwrite
     node-role.kubernetes.io/worker=
     topology.kubernetes.io/zone={{ zone }}
     topology.kubernetes.io/region={{ aws_region }}

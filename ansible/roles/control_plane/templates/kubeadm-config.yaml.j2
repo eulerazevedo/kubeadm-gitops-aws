@@ -5,7 +5,7 @@ localAPIEndpoint:
   advertiseAddress: {{ private_ip }}
   bindPort: 6443
 nodeRegistration:
-  name: {{ ansible_hostname }}
+  name: {{ ansible_facts['hostname'] }}
   criSocket: unix:///run/containerd/containerd.sock
   kubeletExtraArgs:
     - name: node-ip
