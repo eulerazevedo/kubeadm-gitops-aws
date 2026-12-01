@@ -4,10 +4,16 @@
 #   - apply: escrita, só para jobs no environment protegido "production"
 #            (o environment só aceita deploy a partir da branch main).
 
+# O GitHub emite o claim "sub" no formato imutável, com os IDs numéricos do dono
+# e do repositório: repo:dono@ID/nome@ID:... Se o repositório for apagado e outro
+# for criado com o mesmo nome, os IDs mudam e a confiança não é herdada.
 locals {
   oidc_host  = "token.actions.githubusercontent.com"
-  sub_pr     = "repo:${var.github_repository}:pull_request"
-  sub_deploy = "repo:${var.github_repository}:environment:${var.github_environment}"
+  repo_owner = split("/", var.github_repository)[0]
+  repo_name  = split("/", var.github_repository)[1]
+  sub_prefix = "repo:${local.repo_owner}@${var.github_owner_id}/${local.repo_name}@${var.github_repository_id}"
+  sub_pr     = "${local.sub_prefix}:pull_request"
+  sub_deploy = "${local.sub_prefix}:environment:${var.github_environment}"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
