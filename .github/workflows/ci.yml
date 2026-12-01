@@ -226,9 +226,11 @@ jobs:
         # A saída vai para arquivo para não poluir o log público.
         run: |
           set -uo pipefail
+          # O shell do GitHub roda com -e; o "|| rc=$?" impede que o código 2
+          # (plan com mudanças, resultado válido) encerre o passo.
+          rc=0
           terraform -chdir=terraform/infra plan -lock=false -input=false -no-color \
-            -detailed-exitcode -out=tfplan > "$RUNNER_TEMP/plan.log"
-          rc=$?
+            -detailed-exitcode -out=tfplan > "$RUNNER_TEMP/plan.log" || rc=$?
           if [ "$rc" -eq 1 ]; then
             tail -n 40 "$RUNNER_TEMP/plan.log"
             exit 1
