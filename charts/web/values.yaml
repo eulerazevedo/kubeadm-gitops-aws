@@ -190,6 +190,11 @@ serviceMonitor:
 # ---------------------------------------------------------------------------
 # NetworkPolicies (default-deny + liberações explícitas)
 # ---------------------------------------------------------------------------
+# Regras do Cilium que dão visibilidade L7 (HTTP e DNS) ao Hubble sem liberar
+# nada além do que as NetworkPolicies já liberam.
+hubbleL7:
+  enabled: true
+
 networkPolicy:
   enabled: true
   # Namespaces de onde o web aceita tráfego (label kubernetes.io/metadata.name).

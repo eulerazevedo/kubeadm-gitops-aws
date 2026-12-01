@@ -52,7 +52,7 @@ variable "worker_count" {
 }
 
 variable "workers_spot" {
-  description = "Workers em spot. Padrão false: economia de ~US$ 0,08/h não compensa o risco no dia da gravação."
+  description = "Workers em spot. Padrão false: a economia (~US$ 0,08/h) não compensa o risco de interrupção num ambiente de demonstração."
   type        = bool
   default     = false
 }

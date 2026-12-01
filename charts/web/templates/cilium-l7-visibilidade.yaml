@@ -1,0 +1,59 @@
+{{- /*
+Visibilidade L7 no Hubble. As NetworkPolicies do Kubernetes param no L4, então o
+Hubble só vê fluxos TCP. Estas regras do Cilium liberam o mesmo tráfego que as
+NetworkPolicies já liberam, mas passando pelo proxy L7: com isso surgem as
+métricas hubble_http_* (web -> whoami) e hubble_dns_* usadas no dashboard
+"Tráfego entre serviços". Nada novo é permitido; as políticas se somam.
+*/ -}}
+{{- if and .Values.networkPolicy.enabled .Values.hubbleL7.enabled }}
+{{- $np := .Values.networkPolicy -}}
+{{- $web := dict "name" "web" "ctx" $ -}}
+{{- $whoami := dict "name" "whoami" "ctx" $ -}}
+{{- $common := dict "name" "demo-network" "component" "network" "ctx" $ -}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: whoami-http-visibilidade
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "web.labels" $common | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "web.selectorLabels" $whoami | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "web.selectorLabels" $web | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.whoami.containerPort | quote }}
+              protocol: TCP
+          rules:
+            http:
+              - {}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: dns-visibilidade
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "web.labels" $common | nindent 4 }}
+spec:
+  endpointSelector: {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $np.dns.namespace }}
+            {{- range $k, $v := $np.dns.podLabels }}
+            {{ $k }}: {{ $v | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+{{- end }}
