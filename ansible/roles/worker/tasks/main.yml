@@ -3,13 +3,13 @@
 - name: Verificar se o nó já faz parte do cluster
   ansible.builtin.stat:
     path: /etc/kubernetes/kubelet.conf
-  register: kubelet_conf
+  register: worker_kubelet_conf
 
-- name: kubeadm join
+- name: Executar kubeadm join
   ansible.builtin.command: >-
-    {{ hostvars[groups['control_plane'][0]].kubeadm_join_command }}
+    {{ hostvars[groups['control_plane'][0]].control_plane_kubeadm_join_command }}
     --node-name {{ ansible_hostname }}
-  when: not kubelet_conf.stat.exists
+  when: not worker_kubelet_conf.stat.exists
   changed_when: true
   no_log: true
 
@@ -20,8 +20,8 @@
     topology.kubernetes.io/zone={{ zone }}
     topology.kubernetes.io/region={{ aws_region }}
   delegate_to: "{{ groups['control_plane'][0] }}"
-  register: label_result
-  changed_when: "'not labeled' not in label_result.stdout"
+  register: worker_label_result
+  changed_when: "'not labeled' not in worker_label_result.stdout"
   retries: 10
   delay: 6
-  until: label_result.rc == 0
+  until: worker_label_result.rc == 0

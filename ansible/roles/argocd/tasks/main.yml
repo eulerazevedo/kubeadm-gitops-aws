@@ -43,7 +43,7 @@
     --name {{ ssm_prefix }}/tls/web-tls --query Parameter.Value --output text
   delegate_to: localhost
   become: false
-  register: tls_backup
+  register: argocd_tls_backup
   failed_when: false
   changed_when: false
   no_log: true
@@ -57,13 +57,13 @@
   args:
     executable: /bin/bash
   environment:
-    TLS_B64: "{{ tls_backup.stdout | trim }}"
-  when: tls_backup.rc == 0
-  register: tls_restore
-  changed_when: "'exists' not in tls_restore.stdout"
+    TLS_B64: "{{ argocd_tls_backup.stdout | trim }}"
+  when: argocd_tls_backup.rc == 0
+  register: argocd_tls_restore
+  changed_when: "'exists' not in argocd_tls_restore.stdout"
   no_log: true
 
 - name: Aplicar a Application raiz (app-of-apps)
   ansible.builtin.command: kubectl apply -f /etc/kubernetes/argocd-root.yaml
-  register: root_app
-  changed_when: "'unchanged' not in root_app.stdout"
+  register: argocd_root_app
+  changed_when: "'unchanged' not in argocd_root_app.stdout"

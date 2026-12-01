@@ -1,8 +1,6 @@
 # Stack "bootstrap": tudo o que precisa sobreviver ao `make destroy`.
 # Custo parado: ~US$ 0,50 (zona Route 53) + US$ 1 (chave KMS) por mês.
 
-data "aws_caller_identity" "current" {}
-
 # --- DNS ---------------------------------------------------------------------
 # A zona fica aqui (e não na stack infra) porque os quatro NS dela são
 # cadastrados uma única vez na Cloudflare. Se ela fosse recriada a cada

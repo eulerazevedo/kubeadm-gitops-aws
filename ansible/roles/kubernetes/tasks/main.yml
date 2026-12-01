@@ -34,14 +34,14 @@
     selection: hold
   loop: [kubelet, kubeadm, kubectl]
 
-- name: kubelet usa o IP privado do nó
+- name: Configurar o kubelet com o IP privado do nó
   ansible.builtin.copy:
     dest: /etc/default/kubelet
     mode: "0644"
     content: |
       KUBELET_EXTRA_ARGS=--node-ip={{ private_ip }}
 
-- name: kubelet habilitado
+- name: Habilitar o kubelet
   ansible.builtin.systemd_service:
     name: kubelet
     enabled: true

@@ -13,7 +13,7 @@
 - name: Verificar se a chave de criptografia já existe
   ansible.builtin.stat:
     path: /etc/kubernetes/enc/encryption-config.yaml
-  register: enc_cfg
+  register: control_plane_enc_cfg
 
 # A chave é gerada no próprio nó e nunca sai dele (não passa pelo Ansible
 # controller nem pelo Git). Sem ela, os Secrets no etcd são ilegíveis.
@@ -36,7 +36,7 @@
     EOF
   args:
     executable: /bin/bash
-  when: not enc_cfg.stat.exists
+  when: not control_plane_enc_cfg.stat.exists
   changed_when: true
 
 - name: Política de auditoria
@@ -54,14 +54,14 @@
 - name: Verificar se o cluster já foi inicializado
   ansible.builtin.stat:
     path: /etc/kubernetes/admin.conf
-  register: admin_conf
+  register: control_plane_admin_conf
 
-- name: kubeadm init
+- name: Executar kubeadm init
   ansible.builtin.command: kubeadm init --config /etc/kubernetes/kubeadm-config.yaml --upload-certs
-  when: not admin_conf.stat.exists
+  when: not control_plane_admin_conf.stat.exists
   changed_when: true
 
-- name: kubeconfig do root no control plane
+- name: Criar diretório do kubeconfig do root
   ansible.builtin.file:
     path: /root/.kube
     state: directory
@@ -76,10 +76,10 @@
 
 - name: Aguardar o API server responder
   ansible.builtin.command: kubectl get --raw=/readyz
-  register: readyz
+  register: control_plane_readyz
   retries: 30
   delay: 5
-  until: readyz.rc == 0
+  until: control_plane_readyz.rc == 0
   changed_when: false
 
 - name: Instalar o Helm no control plane (usado para Cilium e Argo CD)
@@ -92,10 +92,10 @@
 
 - name: Gerar comando de join para os workers
   ansible.builtin.command: kubeadm token create --print-join-command --ttl 30m
-  register: join_cmd
+  register: control_plane_join_cmd
   changed_when: false
 
 - name: Guardar o comando de join como fato
   ansible.builtin.set_fact:
-    kubeadm_join_command: "{{ join_cmd.stdout }}"
+    control_plane_kubeadm_join_command: "{{ control_plane_join_cmd.stdout }}"
   no_log: true

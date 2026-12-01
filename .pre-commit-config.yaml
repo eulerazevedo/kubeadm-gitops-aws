@@ -1,0 +1,59 @@
+# Hooks locais: o mesmo que a CI cobra, antes do commit.
+#   pre-commit install                # ativa no repositório
+#   pre-commit run --all-files        # roda tudo
+#   pre-commit autoupdate --freeze    # atualiza mantendo os SHAs fixados
+#
+# Cada repositório está fixado pelo SHA do commit (com a tag em comentário),
+# como as actions da CI: tag é mutável, SHA não.
+# Requisitos locais: terraform, tflint e go (para o actionlint).
+minimum_pre_commit_version: "4.0.0"
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+        # Templates Helm e Jinja2 não são YAML válido antes de renderizar.
+        exclude: ^charts/[^/]+/templates/|\.j2$
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: b9e409b0fee34ee0eee7e6f6a407061f15032926 # frozen: v1.109.5
+    hooks:
+      - id: terraform_fmt
+      - id: terraform_validate
+        # Sem backend: valida sem credenciais da AWS.
+        args: [--hook-config=--retry-once-with-cleanup=true, --tf-init-args=-backend=false]
+        # Os módulos são validados por meio das stacks que os usam.
+        exclude: ^terraform/modules/
+      - id: terraform_tflint
+        args: [--args=--config=__GIT_WORKING_DIR__/.tflint.hcl]
+
+  - repo: https://github.com/ansible/ansible-lint
+    rev: b5609548ec49df35aabb89b6cb71de8f398cd195 # frozen: v26.11.1
+    hooks:
+      # Configuração em .ansible-lint (perfil production).
+      - id: ansible-lint
+        files: ^ansible/
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+        # A chave cache-mode é mais nova que o actionlint 1.7.12.
+        args: [-ignore, 'unexpected key "cache-mode"']
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # frozen: v1.33.1
+    hooks:
+      - id: zizmor

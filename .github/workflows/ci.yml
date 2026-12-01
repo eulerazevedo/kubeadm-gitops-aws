@@ -1,0 +1,601 @@
+# Integração contínua: qualidade e segurança de tudo o que entra na main.
+#
+# Roda em todo pull request e em todo push na main. O job "mudancas" descobre
+# quais áreas do repositório foram alteradas e os jobs de cada área só rodam
+# quando necessário. Jobs pulados contam como sucesso nas verificações
+# obrigatórias da branch, então um PR só de documentação não fica travado.
+#
+# Visão geral e diagrama: docs/pipelines.md. Decisões: docs/decisoes/0040-ci-cd.md.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  # Em PR, um push novo cancela a execução anterior; na main nada é cancelado.
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Envio de SARIF ao code scanning exige security-events: write, que o GitHub
+  # não concede a PRs de fork nem a PRs do Dependabot (token somente leitura).
+  ENVIAR_SARIF: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+  TERRAFORM_VERSION: "1.17.2"
+  TFLINT_VERSION: "v0.66.0"
+  HELM_VERSION: "v4.3.2"
+  KUBECONFORM_VERSION: "v0.8.0"
+  KUBECONFORM_SHA256: "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883"
+  GOVULNCHECK_VERSION: "v1.10.0"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Descobre o que mudou (sem action de terceiros: git diff puro).
+  # ---------------------------------------------------------------------------
+  mudancas:
+    name: Detectar mudanças
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      terraform: ${{ steps.diff.outputs.terraform }}
+      ansible: ${{ steps.diff.outputs.ansible }}
+      kubernetes: ${{ steps.diff.outputs.kubernetes }}
+      go: ${{ steps.diff.outputs.go }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Listar arquivos alterados
+        id: diff
+        env:
+          EVENTO: ${{ github.event_name }}
+          BASE_PR: ${{ github.event.pull_request.base.sha }}
+          ANTES_PUSH: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENTO" = "pull_request" ]; then
+            base="$BASE_PR"
+          else
+            base="$ANTES_PUSH"
+          fi
+
+          # Sem base válida (primeiro push, force-push): valida tudo.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "Base indisponível: todas as áreas serão validadas."
+            for area in terraform ansible kubernetes go; do echo "$area=true" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+
+          git diff --name-only "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/alterados.txt"
+          echo "Arquivos alterados:"; cat "$RUNNER_TEMP/alterados.txt"
+
+          # Mudança no próprio pipeline revalida tudo.
+          area() {
+            if grep -qE "$2|^\.github/workflows/ci\.yml$" "$RUNNER_TEMP/alterados.txt"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          area terraform '^terraform/|^\.tflint\.hcl$'
+          area ansible '^ansible/|^\.ansible-lint$|^\.github/requirements/ansible-lint\.'
+          area kubernetes '^charts/|^platform/|^ansible/group_vars/'
+          area go '^app/'
+
+  # ---------------------------------------------------------------------------
+  # Terraform: formatação, validação das duas stacks e tflint.
+  # ---------------------------------------------------------------------------
+  terraform:
+    name: Terraform (fmt, validate, tflint)
+    needs: mudancas
+    if: needs.mudancas.outputs.terraform == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff terraform
+
+      - name: terraform validate (bootstrap e infra)
+        run: |
+          set -euo pipefail
+          for stack in bootstrap infra; do
+            echo "::group::$stack"
+            terraform -chdir="terraform/$stack" init -backend=false -input=false
+            terraform -chdir="terraform/$stack" validate -no-color
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: tflint
+        env:
+          # Evita o limite de requisições anônimas ao baixar o plugin da AWS.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
+
+  # ---------------------------------------------------------------------------
+  # Terraform plan da stack infra, só em PR do próprio repositório.
+  # O resultado NÃO é comentado no PR: o repositório é público e o plan traz
+  # ARNs com o ID da conta. Vai para o job summary (contagens) e para um
+  # artifact de 1 dia com o ID da conta redigido.
+  # ---------------------------------------------------------------------------
+  plan:
+    name: Terraform plan (infra)
+    needs: terraform
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # OIDC para assumir a role de plan (somente leitura)
+    env:
+      AWS_REGION: us-east-1
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Verificar se a role de plan está configurada
+        id: cfg
+        env:
+          ROLE: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::warning::Secret AWS_PLAN_ROLE_ARN não configurado: plan ignorado."
+            echo "Plan ignorado: secret \`AWS_PLAN_ROLE_ARN\` ausente." >> "$GITHUB_STEP_SUMMARY"
+            echo "habilitado=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "habilitado=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cfg.outputs.habilitado == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        if: steps.cfg.outputs.habilitado == 'true'
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        if: steps.cfg.outputs.habilitado == 'true'
+        with:
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          role-session-name: gha-plan-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Mascarar a conta e gerar o backend.hcl
+        if: steps.cfg.outputs.habilitado == 'true'
+        run: |
+          set -euo pipefail
+          conta="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::${conta}"
+          # Mesmo formato do scripts/state-bucket.sh (o arquivo não é versionado).
+          printf 'bucket = "%s"\nregion = "%s"\n' \
+            "kubeadm-gitops-aws-tfstate-${conta}" "$AWS_REGION" > terraform/infra/backend.hcl
+
+      - name: terraform init
+        if: steps.cfg.outputs.habilitado == 'true'
+        run: terraform -chdir=terraform/infra init -input=false -backend-config=backend.hcl
+
+      - name: terraform plan
+        id: plan
+        if: steps.cfg.outputs.habilitado == 'true'
+        # -lock=false: a role de plan é somente leitura e não grava o lockfile.
+        # A saída vai para arquivo para não poluir o log público.
+        run: |
+          set -uo pipefail
+          terraform -chdir=terraform/infra plan -lock=false -input=false -no-color \
+            -detailed-exitcode -out=tfplan > "$RUNNER_TEMP/plan.log"
+          rc=$?
+          if [ "$rc" -eq 1 ]; then
+            tail -n 40 "$RUNNER_TEMP/plan.log"
+            exit 1
+          fi
+          echo "Plan concluído (código $rc: 0 = sem mudanças, 2 = com mudanças)."
+
+      - name: Resumo e artifact redigido
+        if: steps.cfg.outputs.habilitado == 'true'
+        run: |
+          set -euo pipefail
+          cd terraform/infra
+          terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+          read -r add change destroy replace < <(jq -r '
+            [.resource_changes[]?.change.actions] as $a |
+            [ ($a | map(select(. == ["create"])) | length),
+              ($a | map(select(. == ["update"])) | length),
+              ($a | map(select(. == ["delete"])) | length),
+              ($a | map(select(length == 2)) | length) ] | @tsv' "$RUNNER_TEMP/plan.json")
+          {
+            echo "### Terraform plan: stack infra"
+            echo
+            echo "| Criar | Alterar | Destruir | Recriar |"
+            echo "|---:|---:|---:|---:|"
+            echo "| $add | $change | $destroy | $replace |"
+            echo
+            echo "O plan completo (com o ID da conta redigido) está no artifact \`plan-infra\`, retido por 1 dia."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          conta="$(aws sts get-caller-identity --query Account --output text)"
+          terraform show -no-color tfplan | sed "s/${conta}/<conta>/g" > "$RUNNER_TEMP/plan-infra.txt"
+          # O plan binário contém valores do state: nunca sai do runner.
+          rm -f tfplan
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.cfg.outputs.habilitado == 'true'
+        with:
+          name: plan-infra
+          path: ${{ runner.temp }}/plan-infra.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Ansible: ansible-lint no perfil production (o mais rigoroso).
+  # ---------------------------------------------------------------------------
+  ansible:
+    name: Ansible (ansible-lint)
+    needs: mudancas
+    if: needs.mudancas.outputs.ansible == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # SARIF do ansible-lint no code scanning
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Instalar ansible-lint (versões e hashes fixados)
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-deps --require-hashes \
+            -r .github/requirements/ansible-lint.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: ansible-lint
+        # Configuração em .ansible-lint (perfil production, sem regras ignoradas).
+        run: ansible-lint --offline --sarif-file ansible-lint.sarif
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.ENVIAR_SARIF == 'true' && hashFiles('ansible-lint.sarif') != ''
+        with:
+          sarif_file: ansible-lint.sarif
+          category: ansible-lint
+
+  # ---------------------------------------------------------------------------
+  # Helm e Kubernetes: lint do chart, schemas (inclusive CRDs) e coerência
+  # entre platform/versions.yaml e as Applications do Argo CD.
+  # ---------------------------------------------------------------------------
+  kubernetes:
+    name: Helm e Kubernetes (lint, kubeconform)
+    needs: mudancas
+    if: needs.mudancas.outputs.kubernetes == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # Catálogo de schemas de CRDs fixado num commit (reprodutível).
+      CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Instalar kubeconform (checksum verificado)
+        run: |
+          set -euo pipefail
+          url="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tgz" "$url"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tgz" -C "$RUNNER_TEMP" kubeconform
+          sudo install -m 0755 "$RUNNER_TEMP/kubeconform" /usr/local/bin/kubeconform
+
+      - name: Validar sintaxe YAML de platform/
+        run: |
+          set -euo pipefail
+          falhas=0
+          while IFS= read -r -d '' f; do
+            if ! yq eval-all 'true' "$f" > /dev/null; then
+              echo "::error file=$f::YAML inválido"
+              falhas=1
+            fi
+          done < <(find platform -type f \( -name '*.yaml' -o -name '*.yml' \) -print0)
+          exit "$falhas"
+
+      - name: helm lint
+        run: |
+          set -euo pipefail
+          helm lint charts/web --strict
+          helm lint charts/web --strict --set externalSecret.enabled=true
+
+      - name: kubeconform (chart web e manifests da plataforma)
+        run: |
+          set -euo pipefail
+          # Mesma versão do Kubernetes instalada pelo Ansible.
+          k8s="$(yq -r '.kubernetes_version' ansible/group_vars/all.yml)"
+          kc() {
+            kubeconform -strict -summary -kubernetes-version "$k8s" \
+              -schema-location default -schema-location "$CRD_SCHEMAS" "$@"
+          }
+          echo "::group::charts/web (valores padrão)"
+          helm template web charts/web -n demo | kc
+          echo "::endgroup::"
+          echo "::group::charts/web (ExternalSecret ligado)"
+          helm template web charts/web -n demo --set externalSecret.enabled=true | kc
+          echo "::endgroup::"
+          echo "::group::platform (Applications e manifests)"
+          kc platform/root.yaml platform/apps platform/manifests
+          echo "::endgroup::"
+
+      - name: Versões dos charts coerentes com platform/versions.yaml
+        run: |
+          set -euo pipefail
+          falhas=0
+          for f in platform/apps/*.yaml; do
+            while read -r chart rev; do
+              [ -n "$chart" ] || continue
+              esperado="$(yq -r ".components[] | select(.chart == \"$chart\") | .version" platform/versions.yaml)"
+              if [ "$rev" != "$esperado" ]; then
+                echo "::error file=$f::$chart usa $rev, mas platform/versions.yaml diz '$esperado'"
+                falhas=1
+              else
+                echo "ok: $chart $rev"
+              fi
+            done < <(yq -r '.spec.sources[]? | select(.chart) | .chart + " " + .targetRevision' "$f")
+          done
+          exit "$falhas"
+
+  # ---------------------------------------------------------------------------
+  # Go: vet, testes com race detector e cobertura, govulncheck.
+  # ---------------------------------------------------------------------------
+  go:
+    name: Go (vet, test, govulncheck)
+    needs: mudancas
+    if: needs.mudancas.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test (race + cobertura)
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+          total="$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}')"
+          echo "Cobertura total: $total"
+          echo "### Go: cobertura total $total" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: govulncheck
+        # Instalado pelo módulo oficial (golang.org/x/vuln); o go verifica o
+        # checksum no sum.golang.org.
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura-go
+          path: app/coverage.out
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Imagem: build sem push e scan, para pegar CVE crítica antes do merge.
+  # ---------------------------------------------------------------------------
+  imagem:
+    name: Imagem (build e Trivy, sem push)
+    needs: mudancas
+    if: needs.mudancas.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          tags: web:ci
+          build-args: VERSION=ci
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+          cache: true
+
+      - name: trivy image (falha em CRITICAL)
+        run: trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 web:ci
+
+  # ---------------------------------------------------------------------------
+  # Segurança (sempre roda): segredos, IaC, dependências e licenças.
+  # ---------------------------------------------------------------------------
+  gitleaks:
+    name: Segredos (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # listar os commits do PR
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # o gitleaks varre todos os commits do PR/push
+          persist-credentials: false
+
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Sem comentários no PR: o job não tem (nem precisa de) escrita.
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
+  trivy:
+    name: Trivy (IaC e dependências)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # SARIF no code scanning
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+          cache: true
+
+      # Misconfiguração de IaC: terraform/, charts/, platform/ e app/Dockerfile.
+      # Exceções justificadas em .trivyignore.
+      - name: trivy config (SARIF, todas as severidades)
+        run: |
+          trivy config --quiet --misconfig-scanners terraform,helm,kubernetes,dockerfile \
+            --skip-dirs '**/.terraform' --format sarif --output trivy-config.sarif .
+
+      - name: trivy config (falha em HIGH/CRITICAL)
+        run: |
+          trivy config --quiet --misconfig-scanners terraform,helm,kubernetes,dockerfile \
+            --skip-dirs '**/.terraform' --severity HIGH,CRITICAL --exit-code 1 .
+
+      # Vulnerabilidades conhecidas nas dependências declaradas (go.mod etc.).
+      - name: trivy fs (SARIF)
+        run: |
+          trivy fs --quiet --scanners vuln --skip-dirs '**/.terraform' \
+            --format sarif --output trivy-fs.sarif .
+
+      - name: trivy fs (falha em HIGH/CRITICAL com correção disponível)
+        run: |
+          trivy fs --quiet --scanners vuln --skip-dirs '**/.terraform' \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.ENVIAR_SARIF == 'true' && hashFiles('trivy-config.sarif') != ''
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.ENVIAR_SARIF == 'true' && hashFiles('trivy-fs.sarif') != ''
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+  dependency-review:
+    name: Revisão de dependências
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          # Licenças copyleft fortes são incompatíveis com a distribuição da imagem.
+          deny-licenses: GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
+          show-openssf-scorecard: true
+          warn-on-openssf-scorecard-level: 3

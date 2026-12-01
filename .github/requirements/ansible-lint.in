@@ -1,0 +1,4 @@
+# Dependências do job de lint do Ansible (ci.yml). Para atualizar:
+#   uv pip compile --universal --generate-hashes --python-version 3.13 ansible-lint.in -o ansible-lint.txt
+ansible-lint==26.11.1
+ansible-core==2.22.1

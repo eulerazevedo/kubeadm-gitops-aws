@@ -16,18 +16,21 @@
       | xargs -r kubectl certificate approve
   args:
     executable: /bin/bash
-  register: csr_approve
-  changed_when: csr_approve.stdout | length > 0
+  register: cluster_post_csr_approve
+  changed_when: cluster_post_csr_approve.stdout | length > 0
   retries: 6
   delay: 10
-  until: csr_approve.rc == 0
+  until: cluster_post_csr_approve.rc == 0
 
 - name: Namespaces que recebem Secrets antes do GitOps
   ansible.builtin.shell: |
+    set -o pipefail
     kubectl create namespace {{ item }} --dry-run=client -o yaml | kubectl apply -f -
+  args:
+    executable: /bin/bash
   loop: [monitoring, argocd]
-  register: ns_result
-  changed_when: "'created' in ns_result.stdout"
+  register: cluster_post_ns_result
+  changed_when: "'created' in cluster_post_ns_result.stdout"
 
 # --- Senha do Grafana: gerada uma vez e guardada no SSM Parameter Store -------
 - name: Ler a senha do Grafana no SSM (se existir)
@@ -36,7 +39,7 @@
     --name {{ ssm_prefix }}/grafana/admin-password --query Parameter.Value --output text
   delegate_to: localhost
   become: false
-  register: grafana_pw
+  register: cluster_post_grafana_pw
   failed_when: false
   changed_when: false
   no_log: true
@@ -52,8 +55,8 @@
     executable: /bin/bash
   delegate_to: localhost
   become: false
-  register: grafana_pw_new
-  when: grafana_pw.rc != 0
+  register: cluster_post_grafana_pw_new
+  when: cluster_post_grafana_pw.rc != 0
   changed_when: true
   no_log: true
 
@@ -67,15 +70,15 @@
   args:
     executable: /bin/bash
   environment:
-    PW: "{{ (grafana_pw_new.stdout if grafana_pw.rc != 0 else grafana_pw.stdout) | trim }}"
-  register: grafana_secret
-  changed_when: "'configured' in grafana_secret.stdout or 'created' in grafana_secret.stdout"
+    PW: "{{ (cluster_post_grafana_pw_new.stdout if cluster_post_grafana_pw.rc != 0 else cluster_post_grafana_pw.stdout) | trim }}"
+  register: cluster_post_grafana_secret
+  changed_when: "'configured' in cluster_post_grafana_secret.stdout or 'created' in cluster_post_grafana_secret.stdout"
   no_log: true
 
 # --- Telegram do Alertmanager: token e chat id vêm do arquivo local -----------
 - name: Ler as credenciais do Telegram (arquivo local, fora do Git)
   ansible.builtin.set_fact:
-    telegram_env: "{{ lookup('ansible.builtin.file', telegram_env_file, errors='ignore') | default('', true) }}"
+    cluster_post_telegram_env: "{{ lookup('ansible.builtin.file', telegram_env_file, errors='ignore') | default('', true) }}"
   vars:
     telegram_env_file: "{{ lookup('env', 'HOME') }}/.config/kubeadm-gitops-aws/telegram.env"
   no_log: true
@@ -90,9 +93,10 @@
   args:
     executable: /bin/bash
   environment:
-    TOKEN: "{{ telegram_env | regex_search('TELEGRAM_BOT_TOKEN=(.*)', '\\1') | first | default('') | trim }}"
-    CHAT: "{{ telegram_env | regex_search('TELEGRAM_CHAT_ID=(.*)', '\\1') | first | default('') | trim }}"
-  when: "'TELEGRAM_BOT_TOKEN=' in telegram_env"
-  register: tg_secret
-  changed_when: "'configured' in tg_secret.stdout or 'created' in tg_secret.stdout"
+    # Sem o arquivo, o Secret recebe valores provisórios: o Alertmanager sobe
+    # (o volume existe) e só passa a entregar quando o token real for gravado.
+    TOKEN: "{{ (cluster_post_telegram_env | regex_search('TELEGRAM_BOT_TOKEN=(.*)', '\\1') or ['nao-configurado']) | first | trim }}"
+    CHAT: "{{ (cluster_post_telegram_env | regex_search('TELEGRAM_CHAT_ID=(.*)', '\\1') or ['0']) | first | trim }}"
+  register: cluster_post_tg_secret
+  changed_when: "'configured' in cluster_post_tg_secret.stdout or 'created' in cluster_post_tg_secret.stdout"
   no_log: true

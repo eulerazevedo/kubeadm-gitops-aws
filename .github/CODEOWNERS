@@ -1,0 +1,13 @@
+# Responsáveis pela revisão. Hoje o projeto tem um único mantenedor; o arquivo
+# já separa as áreas sensíveis para quando houver mais revisores.
+*                         @eulerazevedo
+
+# Pipelines, infraestrutura e exceções de segurança.
+/.github/                 @eulerazevedo
+/terraform/               @eulerazevedo
+/ansible/                 @eulerazevedo
+/platform/                @eulerazevedo
+/.trivyignore             @eulerazevedo
+/.tflint.hcl              @eulerazevedo
+/.ansible-lint            @eulerazevedo
+/.pre-commit-config.yaml  @eulerazevedo

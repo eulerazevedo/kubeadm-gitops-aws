@@ -33,17 +33,21 @@ ensure_tunnel() {
 # que o limite de saída do send-command) e aponta para o túnel local.
 ensure_kubeconfig() {
   [ -s "$KUBECONFIG" ] && return 0
-  local cp bucket key cmd
+  local cp bucket prefix cmd
   cp="$(tf_out control_plane_id)"; bucket="$(tf_out ssm_transfer_bucket)"
-  key="kubeconfig-$(date +%s)"
+  prefix="kubeconfig-$(date +%s)"
   log "copiando kubeconfig do control plane"
+  # O agente do SSM grava a saída completa do comando no bucket (o nó não
+  # precisa do AWS CLI, e a saída inline do SSM é limitada a 2500 caracteres).
   cmd=$(aws ssm send-command --instance-ids "$cp" --document-name AWS-RunShellScript \
-    --parameters "commands=[\"aws s3 cp /etc/kubernetes/admin.conf s3://$bucket/$key --only-show-errors\"]" \
+    --parameters 'commands=["cat /etc/kubernetes/admin.conf"]' \
+    --output-s3-bucket-name "$bucket" --output-s3-key-prefix "$prefix" \
     --query Command.CommandId --output text)
   aws ssm wait command-executed --command-id "$cmd" --instance-id "$cp"
   mkdir -p "$ROOT/.kube"; umask 077
-  aws s3 cp "s3://$bucket/$key" "$KUBECONFIG" --only-show-errors
-  aws s3 rm "s3://$bucket/$key" --only-show-errors
+  aws s3 cp "s3://$bucket/$prefix/$cmd/$cp/awsrunShellScript/0.awsrunShellScript/stdout" \
+    "$KUBECONFIG" --only-show-errors
+  aws s3 rm "s3://$bucket/$prefix" --recursive --only-show-errors
   # O certificado do API server inclui 127.0.0.1 (certSANs no kubeadm).
   sed -i.bak -E 's#server: https://[^ ]+#server: https://127.0.0.1:6443#' "$KUBECONFIG" && rm -f "$KUBECONFIG.bak"
 }

@@ -1,0 +1,55 @@
+# Análise estática (SAST) do código Go com CodeQL. Roda em PRs e pushes que
+# tocam o app e semanalmente, para pegar consultas novas sobre código parado.
+name: codeql
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/codeql.yml"]
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/codeql.yml"]
+  schedule:
+    - cron: "27 6 * * 1" # segundas, 06:27 UTC
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analisar:
+    name: CodeQL (Go)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # publicar os resultados no code scanning
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: go
+          build-mode: manual
+          queries: security-and-quality
+
+      - name: Build
+        working-directory: app
+        run: go build ./...
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:go

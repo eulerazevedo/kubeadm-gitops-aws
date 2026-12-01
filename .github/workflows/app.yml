@@ -1,0 +1,440 @@
+# Entrega contínua do app web: build → scan → push → assinatura → GitOps →
+# smoke test → DAST.
+#
+# A CI não fala com o cluster. Ela publica a imagem, assina, atualiza a tag em
+# charts/web/values.yaml e faz push na main; o Argo CD detecta o commit e
+# sincroniza. O smoke test só confirma, de fora, que a versão nova está no ar.
+#
+# Visão geral e diagrama: docs/pipelines.md. Decisões: docs/decisoes/0040-ci-cd.md.
+name: app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "charts/web/**"
+      - ".github/workflows/app.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+# Sem cache do Actions neste workflow: ele publica artefatos, e cache
+# compartilhado é vetor de envenenamento (cache poisoning).
+cache-mode: none
+
+concurrency:
+  # Um deploy por vez e nada é cancelado no meio (o job de GitOps faz push).
+  group: app-main
+  cancel-in-progress: false
+
+env:
+  IMAGEM: ghcr.io/${{ github.repository }}
+  DOMINIO: kubeadm.eulerazevedo.eng.br
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Build, scan e push. A imagem só chega ao registry se passar no Trivy.
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build, scan e push
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push no GHCR com o GITHUB_TOKEN
+      security-events: write # SARIF do Trivy no code scanning
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tags e data reprodutível
+        id: meta
+        run: |
+          set -euo pipefail
+          curta="${GITHUB_SHA::7}"
+          {
+            echo "tag=${curta}"
+            echo "tags=${IMAGEM}:${curta},${IMAGEM}:sha-${GITHUB_SHA}"
+            # Data do commit: com SOURCE_DATE_EPOCH o build é reprodutível, e a
+            # imagem escaneada e a publicada têm o mesmo conteúdo.
+            echo "epoch=$(git log -1 --format=%ct)"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build local (para o scan)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+        with:
+          context: app
+          platforms: linux/amd64
+          load: true
+          push: false
+          # Proveniência e SBOM são gerados e assinados no job "assinatura"
+          # (attestations do GitHub + cosign), não pelo BuildKit.
+          provenance: false
+          sbom: false
+          tags: web:scan
+          build-args: VERSION=${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+
+      - name: trivy image (SARIF, todas as severidades)
+        run: trivy image --quiet --scanners vuln --format sarif --output trivy-image.sarif web:scan
+
+      - name: trivy image (falha em CRITICAL com correção disponível)
+        run: trivy image --quiet --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 web:scan
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push no GHCR
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+        with:
+          context: app
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: VERSION=${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Resumo
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          {
+            echo "### Imagem publicada"
+            echo
+            echo "- \`${IMAGEM}:${TAG}\`"
+            echo "- digest \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # Cadeia de suprimentos: SBOM, proveniência SLSA e assinatura keyless.
+  # Tudo amarrado ao digest (imutável), nunca à tag.
+  # ---------------------------------------------------------------------------
+  assinatura:
+    name: SBOM, proveniência e assinatura
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # gravar assinatura e attestations no GHCR
+      id-token: write # certificado efêmero do Sigstore (keyless)
+      attestations: write # attestations do GitHub
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+
+      - name: SBOM (CycloneDX) da imagem publicada
+        run: trivy image --quiet --format cyclonedx --output sbom.cdx.json "${IMAGEM}@${DIGEST}"
+
+      - name: Proveniência SLSA (build provenance)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGEM }}
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+          # Storage records só existem para repositórios de organização.
+          create-storage-record: false
+
+      - name: Attestation do SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGEM }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: sbom.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Assinar com cosign (keyless) e verificar
+        env:
+          IDENTIDADE: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/app.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${IMAGEM}@${DIGEST}"
+          # Prova de que a assinatura foi emitida para ESTE workflow, nesta branch.
+          cosign verify "${IMAGEM}@${DIGEST}" \
+            --certificate-identity "$IDENTIDADE" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          {
+            echo "### Verificação"
+            echo
+            echo '```bash'
+            echo "cosign verify ${IMAGEM}@${DIGEST} \\"
+            echo "  --certificate-identity '${IDENTIDADE}' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo "gh attestation verify oci://${IMAGEM}@${DIGEST} --repo ${GITHUB_REPOSITORY}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Espelho opcional no Docker Hub (só se DOCKERHUB_USERNAME e o secret
+  # DOCKERHUB_TOKEN existirem). Copia o mesmo digest, sem rebuild.
+  # ---------------------------------------------------------------------------
+  dockerhub:
+    name: Espelho no Docker Hub
+    needs: [build, assinatura]
+    if: vars.DOCKERHUB_USERNAME != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read # ler a imagem do GHCR para copiar
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Secret ausente
+        if: env.DOCKERHUB_TOKEN == ''
+        run: echo "::notice::DOCKERHUB_TOKEN não configurado; espelho ignorado."
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_TOKEN != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_TOKEN != ''
+        with:
+          registry: docker.io
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: env.DOCKERHUB_TOKEN != ''
+
+      - name: Copiar a imagem (mesmo digest)
+        if: env.DOCKERHUB_TOKEN != ''
+        run: |
+          set -euo pipefail
+          destino="docker.io/${DOCKERHUB_USERNAME}/kubeadm-gitops-aws"
+          docker buildx imagetools create \
+            --tag "${destino}:${TAG}" --tag "${destino}:sha-${GITHUB_SHA}" \
+            "${IMAGEM}@${DIGEST}"
+          copiado="$(docker buildx imagetools inspect "${destino}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [ "$copiado" != "$DIGEST" ]; then
+            echo "::error::Digest divergente no Docker Hub: $copiado (esperado $DIGEST)"
+            exit 1
+          fi
+          echo "Espelhado: ${destino}:${TAG} (${DIGEST}). A assinatura e as attestations ficam no GHCR." >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # GitOps: grava a tag nova em charts/web/values.yaml e faz push na main.
+  # Commits feitos com o GITHUB_TOKEN não disparam outros workflows, então
+  # não há loop (o "[skip ci]" é uma segunda garantia).
+  # ---------------------------------------------------------------------------
+  gitops:
+    name: Atualizar a tag (GitOps)
+    needs: [build, assinatura]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # único job com escrita no repositório
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          # Este job precisa do token na configuração do git para o push.
+          persist-credentials: true # zizmor: ignore[artipacked]
+
+      - name: Gravar a tag e fazer push
+        run: |
+          set -euo pipefail
+          arquivo=charts/web/values.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for tentativa in 1 2 3; do
+            echo "Tentativa ${tentativa} de 3"
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            # Âncora em 2 espaços: casa só com image.tag (whoami.image.tag tem 4).
+            sed -i -E "s|^  tag: \".*\"$|  tag: \"${TAG}\"|" "$arquivo"
+            if [ "$(grep -cE "^  tag: \"${TAG}\"$" "$arquivo")" != "1" ]; then
+              echo "::error file=$arquivo::Linha '  tag:' não encontrada ou ambígua"
+              exit 1
+            fi
+            if git diff --quiet -- "$arquivo"; then
+              echo "A main já aponta para ${TAG}; nada a fazer."
+              exit 0
+            fi
+            git add "$arquivo"
+            git commit --quiet -m "chore(web): imagem ${TAG} [skip ci]"
+            if git push --quiet origin HEAD:main; then
+              echo "Tag ${TAG} publicada em $arquivo." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push rejeitado (main avançou); nova tentativa em 5 s."
+            sleep 5
+          done
+          echo "::error::Não foi possível fazer push na main após 3 tentativas."
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # Smoke test externo. O ambiente é ligado e desligado sob demanda: se o
+  # domínio não resolver ou não responder, o teste é pulado com aviso.
+  # ---------------------------------------------------------------------------
+  smoke:
+    name: Smoke test pós-deploy
+    needs: [build, gitops]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    outputs:
+      online: ${{ steps.online.outputs.online }}
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      URL: https://kubeadm.eulerazevedo.eng.br
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Ambiente no ar?
+        id: online
+        run: |
+          if getent hosts "$DOMINIO" > /dev/null \
+             && curl -sS -o /dev/null --max-time 10 "$URL/healthz"; then
+            echo "online=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "online=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::$DOMINIO não resolve ou não responde: ambiente desligado, smoke test pulado."
+            echo "Smoke test pulado: ambiente desligado (o domínio não resolve ou não responde)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Aguardar o Argo CD sincronizar a versão nova
+        if: steps.online.outputs.online == 'true'
+        # O Argo CD consulta o Git a cada ~3 min; somado ao rollout, 6 min de margem.
+        run: |
+          set -uo pipefail
+          for i in $(seq 1 36); do
+            versao="$(curl -fsS --max-time 10 "$URL/api/whoami" | jq -r '.app.version // empty' 2>/dev/null || true)"
+            echo "tentativa $i: versão no ar = ${versao:-?} (esperada ${TAG})"
+            if [ "$versao" = "$TAG" ]; then
+              echo "Versão ${TAG} no ar." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::A versão ${TAG} não chegou ao ar em 6 minutos (veja o Argo CD)."
+          exit 1
+
+      - name: TLS válido, HTTP→HTTPS e HSTS
+        if: steps.online.outputs.online == 'true'
+        run: |
+          set -euo pipefail
+          # Sem -k: falha se a cadeia ou o nome do certificado forem inválidos.
+          curl -fsS --max-time 10 -o /dev/null "$URL/"
+          # Certificado com pelo menos 7 dias de validade.
+          echo | openssl s_client -connect "${DOMINIO}:443" -servername "$DOMINIO" 2>/dev/null \
+            | openssl x509 -noout -checkend 604800
+
+          read -r codigo destino < <(curl -sS --max-time 10 -o /dev/null \
+            -w '%{http_code} %{redirect_url}' "http://${DOMINIO}/")
+          case "$codigo" in 301|302|307|308) ;; *) echo "::error::HTTP respondeu $codigo, esperado redirect"; exit 1 ;; esac
+          case "$destino" in https://*) ;; *) echo "::error::Redirect para '$destino', esperado https://"; exit 1 ;; esac
+
+          hsts="$(curl -sSI --max-time 10 "$URL/" | tr -d '\r' | grep -i '^strict-transport-security:' || true)"
+          echo "$hsts" | grep -qi 'max-age=[1-9]' || { echo "::error::Header HSTS ausente"; exit 1; }
+
+          {
+            echo "### Smoke test"
+            echo
+            echo "- TLS válido (cadeia, nome e validade > 7 dias)"
+            echo "- HTTP → HTTPS ($codigo)"
+            echo "- ${hsts}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # DAST: varredura passiva do OWASP ZAP contra a URL pública. Não falha o
+  # pipeline por avisos; o relatório fica como artifact.
+  # ---------------------------------------------------------------------------
+  dast:
+    name: DAST (OWASP ZAP baseline)
+    needs: smoke
+    if: needs.smoke.outputs.online == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: https://kubeadm.eulerazevedo.eng.br
+          # Imagem do ZAP 2.17.1 fixada por digest (a action usaria a tag mutável "stable").
+          docker_name: ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+          fail_action: false
+          allow_issue_writing: false
+          artifact_name: zap-baseline

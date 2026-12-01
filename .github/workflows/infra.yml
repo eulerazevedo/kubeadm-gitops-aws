@@ -1,0 +1,218 @@
+# Ciclo de vida do ambiente na AWS, disparado à mão (workflow_dispatch):
+#   plan    → terraform plan da stack infra
+#   apply   → make infra cluster platform test (do zero ao HTTPS)
+#   destroy → make destroy (exige digitar o nome do projeto em "confirm")
+#
+# O job roda no environment "production", que exige aprovação manual e só
+# aceita a branch main. Só esse environment pode assumir a role de apply na
+# AWS (trust policy em terraform/bootstrap/github_oidc.tf). A stack bootstrap
+# (state, zona DNS, OIDC, KMS, Budget) é aplicada só localmente.
+#
+# Visão geral e diagrama: docs/pipelines.md. Decisões: docs/decisoes/0040-ci-cd.md.
+name: infra
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Operação"
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+        required: true
+      confirm:
+        description: "Para destroy, digite kubeadm-gitops-aws"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+# Nenhum cache: o job tem credencial de administrador na AWS.
+cache-mode: none
+
+concurrency:
+  # Nunca duas operações de infraestrutura ao mesmo tempo, e nada é cancelado
+  # no meio (um apply interrompido deixa o state travado).
+  group: infra-production
+  cancel-in-progress: false
+
+jobs:
+  # Valida a entrada antes de pedir aprovação a quem revisa o environment.
+  validar:
+    name: Validar entrada
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Conferir branch e confirmação
+        env:
+          ACAO: ${{ inputs.action }}
+          CONFIRMACAO: ${{ inputs.confirm }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Execute a partir da main (ref atual: $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$ACAO" = "destroy" ] && [ "$CONFIRMACAO" != "kubeadm-gitops-aws" ]; then
+            echo "::error::Para destroy, o campo confirm precisa ser exatamente kubeadm-gitops-aws."
+            exit 1
+          fi
+          echo "Operação: $ACAO" >> "$GITHUB_STEP_SUMMARY"
+
+  executar:
+    name: ${{ inputs.action }}
+    needs: validar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: production
+      url: https://kubeadm.eulerazevedo.eng.br
+    permissions:
+      contents: read
+      id-token: write # OIDC para assumir a role de apply
+    env:
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      ANSIBLE_FORCE_COLOR: "1"
+      ACAO: ${{ inputs.action }}
+      SSM_PLUGIN_VERSION: "1.2.896.0"
+      SSM_PLUGIN_SHA256: "53f51fcc67314a4bf85888a38a3967cd41f8d0f28a60a9469a63acf935ba713e"
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: inputs.action == 'apply'
+        with:
+          python-version: "3.13"
+
+      - name: Instalar Ansible e collections
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-deps --require-hashes \
+            -r .github/requirements/ansible.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Instalar session-manager-plugin (pacote oficial da AWS)
+        run: |
+          set -euo pipefail
+          if command -v session-manager-plugin > /dev/null; then
+            echo "session-manager-plugin já presente: $(session-manager-plugin --version)"
+            exit 0
+          fi
+          url="https://s3.amazonaws.com/session-manager-downloads/plugin/${SSM_PLUGIN_VERSION}/ubuntu_64bit/session-manager-plugin.deb"
+          curl -sSfL -o "$RUNNER_TEMP/ssm.deb" "$url"
+          echo "${SSM_PLUGIN_SHA256}  $RUNNER_TEMP/ssm.deb" | sha256sum -c -
+          sudo dpkg -i "$RUNNER_TEMP/ssm.deb"
+          session-manager-plugin --version
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN }}
+          role-session-name: gha-infra-${{ github.run_id }}
+          aws-region: us-east-1
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+
+      - name: Mascarar o ID da conta
+        run: |
+          set -euo pipefail
+          conta="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::${conta}"
+
+      - name: Credenciais do Telegram (opcionais)
+        if: inputs.action == 'apply'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        # O role cluster_post lê este arquivo para criar o Secret do Alertmanager.
+        run: |
+          set -euo pipefail
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::notice::Secrets do Telegram ausentes: alertas sem notificação."
+            exit 0
+          fi
+          umask 077
+          mkdir -p "$HOME/.config/kubeadm-gitops-aws"
+          printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n' \
+            "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_CHAT_ID" > "$HOME/.config/kubeadm-gitops-aws/telegram.env"
+
+      - name: terraform plan
+        if: inputs.action == 'plan'
+        # Log público: a saída completa vai para um artifact de 1 dia com o ID
+        # da conta redigido; o log e o summary mostram só as contagens.
+        run: |
+          set -euo pipefail
+          ./scripts/state-bucket.sh
+          cd terraform/infra
+          terraform init -input=false -backend-config=backend.hcl -reconfigure > /dev/null
+          terraform plan -input=false -no-color -out=tfplan > "$RUNNER_TEMP/plan.log" \
+            || { tail -n 40 "$RUNNER_TEMP/plan.log"; exit 1; }
+          conta="$(aws sts get-caller-identity --query Account --output text)"
+          terraform show -no-color tfplan | sed "s/${conta}/<conta>/g" > "$RUNNER_TEMP/plan-infra.txt"
+          resumo="$(grep -E '^(Plan:|No changes\.)' "$RUNNER_TEMP/plan-infra.txt" || echo 'sem resumo')"
+          echo "$resumo"
+          echo "- ${resumo}" >> "$GITHUB_STEP_SUMMARY"
+          rm -f tfplan
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.action == 'plan'
+        with:
+          name: plan-infra
+          path: ${{ runner.temp }}/plan-infra.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: make infra
+        if: inputs.action == 'apply'
+        run: make infra
+
+      - name: make cluster
+        if: inputs.action == 'apply'
+        run: make cluster
+
+      - name: make platform
+        if: inputs.action == 'apply'
+        run: make platform
+
+      - name: make test
+        if: inputs.action == 'apply'
+        run: make test
+
+      - name: make destroy
+        if: inputs.action == 'destroy'
+        run: make destroy
+
+      - name: Limpeza de arquivos sensíveis
+        if: always()
+        run: |
+          rm -f "$HOME/.config/kubeadm-gitops-aws/telegram.env"
+          rm -rf .kube ansible/inventory/hosts.yml terraform/infra/tfplan
+
+      - name: Resumo
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### infra: ${ACAO}"
+            echo
+            echo "- Resultado: ${STATUS}"
+            if [ "$ACAO" = "apply" ] && [ "$STATUS" = "success" ]; then
+              echo "- Ambiente no ar: https://kubeadm.eulerazevedo.eng.br"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

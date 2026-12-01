@@ -1,0 +1,5 @@
+# Controlador Ansible do workflow de infraestrutura (infra.yml). boto3/botocore
+# são exigidos pelo plugin de conexão amazon.aws.aws_ssm. Para atualizar:
+#   uv pip compile --universal --generate-hashes --python-version 3.13 ansible.in -o ansible.txt
+ansible-core==2.22.1
+boto3==1.44.15

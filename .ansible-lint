@@ -1,0 +1,16 @@
+---
+# Configuração do ansible-lint (CI em ci.yml e hook do pre-commit).
+# Perfil mais rigoroso disponível; nenhuma regra é ignorada.
+profile: production
+
+# O lint cobre só o código Ansible. Charts Helm, manifests do Argo CD e
+# workflows têm validadores próprios (helm lint, kubeconform, actionlint).
+exclude_paths:
+  - .github/
+  - .ansible/
+  - app/
+  - charts/
+  - platform/
+  - terraform/
+  - scripts/
+  - docs/

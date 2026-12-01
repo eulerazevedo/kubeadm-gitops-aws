@@ -1,0 +1,18 @@
+# Achados do Trivy aceitos de forma consciente. Cada exceção precisa de
+# justificativa e é revista quando o recurso correspondente mudar. O que não
+# está aqui quebra a CI (severidade HIGH ou CRITICAL).
+
+# AWS-0053: o NLB é público por definição. É a única porta de entrada do
+# serviço (80/443); os nós ficam em sub-redes privadas e só aceitam o NLB nas
+# NodePorts (terraform/modules/edge, terraform/modules/cluster).
+AWS-0053
+
+# AWS-0104: a instância NAT precisa de saída irrestrita para a internet; é a
+# função dela. A entrada é restrita ao CIDR da VPC (terraform/modules/network/nat.tf).
+AWS-0104
+
+# AWS-0132: o bucket de transferência do Ansible (conexão aws_ssm) usa SSE-S3,
+# bloqueio de acesso público e expiração de objetos. Os arquivos são efêmeros
+# (módulos do Ansible em trânsito); uma CMK custaria US$ 1/mês e exigiria
+# política de chave para cada nó, sem ganho real de confidencialidade aqui.
+AWS-0132

@@ -1,0 +1,96 @@
+# Atualizações automáticas de dependências. Toda atualização chega como PR e
+# passa pela CI completa (lint, testes, Trivy, dependency review, plan).
+# Atualizações menores e de patch são agrupadas para reduzir o ruído; as
+# maiores vêm em PRs separados, porque costumam exigir mudança de código.
+version: 2
+
+updates:
+  # Actions fixadas por SHA: o Dependabot atualiza o SHA e o comentário da versão.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    # Espera 7 dias após a publicação: versões comprometidas costumam ser
+    # retiradas nesse intervalo (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: /app
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    # Espera 7 dias após a publicação: versões comprometidas costumam ser
+    # retiradas nesse intervalo (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(app)"
+    groups:
+      go:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /app
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    # Espera 7 dias após a publicação: versões comprometidas costumam ser
+    # retiradas nesse intervalo (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(imagem)"
+    groups:
+      imagens-base:
+        update-types: [minor, patch]
+
+  - package-ecosystem: terraform
+    directories:
+      - /terraform/bootstrap
+      - /terraform/infra
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    # Espera 7 dias após a publicação: versões comprometidas costumam ser
+    # retiradas nesse intervalo (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(terraform)"
+    groups:
+      providers:
+        update-types: [minor, patch]
+
+  # Ferramentas Python da CI (ansible-lint e o controlador Ansible do infra.yml),
+  # fixadas com hash em .github/requirements/*.txt.
+  - package-ecosystem: pip
+    directory: /.github/requirements
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    # Espera 7 dias após a publicação: versões comprometidas costumam ser
+    # retiradas nesse intervalo (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+    groups:
+      ferramentas-python:
+        update-types: [minor, patch]
