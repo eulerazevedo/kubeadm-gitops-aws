@@ -17,7 +17,7 @@ image:
   # e faz commit; o Argo CD detecta a mudança e sincroniza. "dev" é só o valor
   # inicial, antes do primeiro build: evitamos "latest" porque é mutável e
   # torna o estado do Git ambíguo.
-  tag: "7f9a941"
+  tag: "d4297ad"
   pullPolicy: IfNotPresent
 
 # Segredos de pull, se o pacote no GHCR for privado (o padrão é público).
