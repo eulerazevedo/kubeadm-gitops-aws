@@ -1,0 +1,141 @@
+# HashiCorp Vault (chart oficial) em HA com Raft integrado e auto-unseal via AWS KMS.
+#
+# - 3 réplicas, uma por worker (anti-affinity obrigatória por hostname). Num drain de um
+#   worker, uma réplica fica Pending e o Raft segue com quórum (2 de 3).
+# - PVC gp3 de 2Gi por réplica. Volumes EBS são presos à AZ: cada réplica só volta em
+#   nó da mesma AZ do seu volume.
+# - Auto-unseal "awskms": a chave KMS é criada pelo Terraform; as credenciais vêm do
+#   instance profile do nó via IMDSv2 (hop limit 2). Nenhuma credencial no Git.
+# - Injector desligado: os segredos chegam aos pods pelo External Secrets Operator.
+# - UI ligada, sem Ingress: `kubectl -n vault port-forward svc/vault-ui 8200:8200`.
+# - TLS do listener desligado: tráfego só dentro do cluster (ver pendências no ADR 0024).
+#
+# Inicialização (fora do Argo CD, feita por script/Ansible após os pods subirem):
+#   vault operator init (recovery keys, pois o unseal é automático), habilitar KV v2 em
+#   `secret/`, auth kubernetes, policy `demo-read`, role `external-secrets`.
+# Até a inicialização os pods ficam NotReady; por isso o Vault fica numa wave posterior
+# a toda a plataforma e só o ClusterSecretStore e o app esperam por ele.
+
+global:
+  enabled: true
+  tlsDisable: true
+  serverTelemetry:
+    prometheusOperator: true
+
+injector:
+  enabled: false
+
+server:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+  # Garante que o Vault não use mais memória do que o limite antes de o GC agir.
+  extraEnvironmentVars:
+    GOMEMLIMIT: "200MiB"
+
+  # Anti-affinity obrigatória: uma réplica por nó (padrão do chart, explicitado aqui).
+  affinity: |
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ template "vault.name" . }}
+              app.kubernetes.io/instance: "{{ .Release.Name }}"
+              component: server
+          topologyKey: kubernetes.io/hostname
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+
+  dataStorage:
+    enabled: true
+    size: 2Gi
+    storageClass: gp3
+    accessMode: ReadWriteOnce
+
+  auditStorage:
+    enabled: false
+
+  ha:
+    enabled: true
+    replicas: 3
+    raft:
+      enabled: true
+      setNodeId: true
+      config: |
+        ui = true
+        disable_mlock = true
+
+        listener "tcp" {
+          tls_disable     = 1
+          address         = "[::]:8200"
+          cluster_address = "[::]:8201"
+          telemetry {
+            unauthenticated_metrics_access = true
+          }
+        }
+
+        storage "raft" {
+          path = "/vault/data"
+
+          retry_join {
+            leader_api_addr = "http://vault-0.vault-internal:8200"
+          }
+          retry_join {
+            leader_api_addr = "http://vault-1.vault-internal:8200"
+          }
+          retry_join {
+            leader_api_addr = "http://vault-2.vault-internal:8200"
+          }
+        }
+
+        seal "awskms" {
+          region     = "us-east-1"
+          kms_key_id = "alias/kubeadm-gitops-aws-vault-unseal"
+        }
+
+        telemetry {
+          prometheus_retention_time = "30s"
+          disable_hostname          = true
+        }
+
+        service_registration "kubernetes" {}
+
+  # Contextos de segurança compatíveis com o perfil "restricted" do Pod Security.
+  statefulSet:
+    securityContext:
+      pod:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      container:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+
+# O PDB padrão do chart (maxUnavailable 1) preserva o quórum do Raft em drains.
+
+ui:
+  enabled: true
+  serviceType: ClusterIP
+
+csi:
+  enabled: false
+
+serverTelemetry:
+  serviceMonitor:
+    enabled: true
+    selectors:
+      release: kube-prometheus-stack

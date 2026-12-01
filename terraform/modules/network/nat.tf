@@ -74,7 +74,11 @@ resource "aws_instance" "nat" {
   user_data = <<-EOT
     #!/bin/bash
     set -euo pipefail
-    dnf install -y nftables
+    # 512 MB de RAM não bastam para o dnf resolver dependências: swap
+    # temporário só durante a instalação.
+    fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+    dnf install -y --setopt=install_weak_deps=False nftables
+    swapoff /swapfile && rm -f /swapfile
     mkdir -p /etc/nftables
     echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-nat.conf
     sysctl --system

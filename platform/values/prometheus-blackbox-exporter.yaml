@@ -1,0 +1,59 @@
+# prometheus-blackbox-exporter: sonda o app de fora para dentro, pelo domínio público
+# (DNS -> NLB -> NGINX Ingress -> app), validando também o certificado TLS.
+# O Prometheus descobre os alvos pelos objetos Probe criados pelo chart.
+# Métricas: probe_success, probe_duration_seconds, probe_http_status_code,
+# probe_ssl_earliest_cert_expiry (usada no alerta de certificado expirando).
+
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 5s
+      http:
+        preferred_ip_protocol: ip4
+        valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+        valid_status_codes: [] # padrão: 2xx
+        follow_redirects: true
+        fail_if_not_ssl: true
+        tls_config:
+          # Verificação TLS ligada: certificado inválido/expirado derruba probe_success.
+          insecure_skip_verify: false
+
+probe:
+  enabled: true
+  defaults:
+    interval: 30s
+    scrapeTimeout: 10s
+    module: http_2xx
+    labels:
+      release: kube-prometheus-stack
+  targets:
+    - name: web-home
+      url: https://kubeadm.eulerazevedo.eng.br/
+    - name: web-whoami
+      url: https://kubeadm.eulerazevedo.eng.br/api/whoami
+
+serviceMonitor:
+  # Métricas do próprio exporter.
+  selfMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+
+# Roda no control plane de propósito: o NLB preserva o IP do cliente e não consegue
+# devolver uma conexão ao mesmo nó que a originou (hairpin). Se a sonda saísse de um
+# worker, ~1/3 das conexões (quando o NLB escolhesse o próprio nó) dariam timeout e
+# gerariam falso alerta. O control plane não é alvo do NLB, então não sofre disso.
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 64Mi

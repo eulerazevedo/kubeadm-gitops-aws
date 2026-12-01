@@ -1,0 +1,125 @@
+# Values do chart oficial argo/argo-cd.
+# Versão do chart: ver platform/versions.yaml (components.argocd.version).
+# Instalação (feita pelo Ansible, não pelo próprio Argo CD):
+#   helm upgrade --install argocd argo/argo-cd -n argocd --create-namespace \
+#     --version "$(yq '.components.argocd.version' platform/versions.yaml)" \
+#     -f platform/argocd/values.yaml
+#   kubectl apply -n argocd -f platform/root.yaml
+#
+# Decisões:
+# - Todos os componentes rodam no control plane (toleration + nodeSelector globais) para
+#   liberar memória dos workers (t3.medium). O control plane tem folga porque só roda os
+#   static pods do kubeadm, Cilium e os DaemonSets de observabilidade.
+# - Sem Dex, notifications e ApplicationSet (não usados neste projeto).
+# - Sem Ingress: acesso via `kubectl -n argocd port-forward svc/argocd-server 8080:443`.
+# - Redis simples (sem HA): o cache é descartável; a fonte de verdade é o Git.
+
+global:
+  nodeSelector:
+    kubernetes.io/os: linux
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+
+configs:
+  cm:
+    # A UI não é exposta publicamente; nenhum recurso extra de exec/badge.
+    exec.enabled: false
+    statusbadge.enabled: false
+    # Health check de Application: necessário no padrão app-of-apps para que as
+    # sync-waves da Application raiz esperem as Applications filhas ficarem Healthy
+    # (o Argo CD não avalia a saúde de Application por padrão desde a v1.8).
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil then
+        if obj.status.health ~= nil then
+          hs.status = obj.status.health.status
+          if obj.status.health.message ~= nil then
+            hs.message = obj.status.health.message
+          end
+        end
+      end
+      return hs
+  params:
+    # TLS do argocd-server continua ligado (certificado autoassinado); acesso só por port-forward.
+    server.insecure: false
+    # Paralelismo baixo: cluster pequeno, poucas Applications.
+    controller.status.processors: 10
+    controller.operation.processors: 5
+    reposerver.parallelism.limit: 2
+  # Repositórios Helm distribuídos via OCI (sem esquema na URL, como o Argo CD espera).
+  repositories:
+    nginx-oci:
+      name: nginx
+      type: helm
+      enableOCI: "true"
+      url: ghcr.io/nginx/charts
+    jetstack-oci:
+      name: jetstack
+      type: helm
+      enableOCI: "true"
+      url: quay.io/jetstack/charts
+
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+# O chart não tem `enabled` para o ApplicationSet; zero réplicas desliga o controller.
+applicationSet:
+  replicas: 0
+
+controller:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+repoServer:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      # `helm template` do kube-prometheus-stack é o pico de memória do repo-server.
+      memory: 512Mi
+
+server:
+  replicas: 1
+  ingress:
+    enabled: false
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+redis:
+  enabled: true
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+redis-ha:
+  enabled: false
+
+redisSecretInit:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 64Mi

@@ -1,0 +1,45 @@
+# cert-manager (chart oficial jetstack, distribuído via OCI em quay.io/jetstack/charts).
+# Emite os certificados Let's Encrypt (HTTP-01 via IngressClass nginx) do app.
+# Os ClusterIssuers ficam em platform/manifests/cluster-issuers/ (Application separada).
+
+crds:
+  enabled: true
+  # Mantém as CRDs se o chart for removido (evita apagar Certificates em cascata).
+  keep: true
+
+replicaCount: 1
+
+# O job pós-instalação (hook do Helm) é desnecessário com Argo CD: a saúde do
+# webhook já é verificada pelo health check do Deployment.
+startupapicheck:
+  enabled: false
+
+prometheus:
+  enabled: true
+  servicemonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 192Mi
+
+webhook:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 96Mi
+
+cainjector:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 192Mi

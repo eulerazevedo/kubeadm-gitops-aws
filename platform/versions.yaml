@@ -1,0 +1,100 @@
+# Tabela única de versões da plataforma.
+#
+# - Cada entrada fixa a versão do *chart* Helm (não da aplicação); appVersion é informativo.
+# - As Applications em platform/apps/ usam exatamente estas versões em `targetRevision`.
+#   Ao atualizar um componente, altere aqui E no arquivo da Application correspondente
+#   (os dois precisam ficar em sincronia).
+# - O Ansible lê `argocd` e `cilium` daqui (ex.: `yq '.components.cilium.version' platform/versions.yaml`).
+# - Repositórios sem esquema (ex.: ghcr.io/nginx/charts) são registros OCI; no Helm CLI use
+#   `oci://<repo>/<chart>`; no Argo CD eles estão declarados como repositórios Helm OCI
+#   em platform/argocd/values.yaml (configs.repositories).
+#
+# Versões conferidas em 2026-11-30 contra o índice Helm oficial de cada projeto
+# (`helm search repo --versions`/`helm show chart`) e as releases no GitHub.
+components:
+  argocd:
+    repo: https://argoproj.github.io/argo-helm
+    chart: argo-cd
+    version: 10.20.2
+    appVersion: v3.6.3
+    namespace: argocd
+    installedBy: ansible
+  cilium:
+    repo: https://helm.cilium.io
+    chart: cilium
+    version: 1.20.5
+    appVersion: 1.20.5
+    namespace: kube-system
+    installedBy: ansible
+  nginx-ingress:
+    repo: ghcr.io/nginx/charts # OCI (F5 NGINX Ingress Controller, projeto nginx/kubernetes-ingress)
+    chart: nginx-ingress
+    version: 2.9.1
+    appVersion: 5.8.1
+    namespace: nginx-ingress
+    installedBy: argocd
+  cert-manager:
+    repo: quay.io/jetstack/charts # OCI; fonte de verdade segundo a documentação do cert-manager
+    chart: cert-manager
+    version: v1.21.3
+    appVersion: v1.21.3
+    namespace: cert-manager
+    installedBy: argocd
+  metrics-server:
+    repo: https://kubernetes-sigs.github.io/metrics-server/
+    chart: metrics-server
+    version: 3.14.0
+    appVersion: 0.9.0
+    namespace: kube-system
+    installedBy: argocd
+  aws-ebs-csi-driver:
+    repo: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+    chart: aws-ebs-csi-driver
+    version: 2.68.1
+    appVersion: 1.68.1
+    namespace: kube-system
+    installedBy: argocd
+  kube-prometheus-stack:
+    repo: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    version: 94.3.0
+    appVersion: v0.95.2 # prometheus-operator
+    namespace: monitoring
+    installedBy: argocd
+  prometheus-blackbox-exporter:
+    repo: https://prometheus-community.github.io/helm-charts
+    chart: prometheus-blackbox-exporter
+    version: 12.0.0
+    appVersion: v0.29.1
+    namespace: monitoring
+    installedBy: argocd
+  loki:
+    # Desde 2026-03 o chart OSS do Loki é mantido em grafana-community/helm-charts;
+    # o grafana/loki do repositório grafana.github.io ficou restrito ao Grafana Enterprise Logs.
+    repo: https://grafana-community.github.io/helm-charts
+    chart: loki
+    version: 21.6.4
+    appVersion: 3.7.11
+    namespace: logging
+    installedBy: argocd
+  alloy:
+    repo: https://grafana.github.io/helm-charts
+    chart: alloy
+    version: 1.16.0
+    appVersion: v1.22.0
+    namespace: logging
+    installedBy: argocd
+  vault:
+    repo: https://helm.releases.hashicorp.com
+    chart: vault
+    version: 0.35.0
+    appVersion: 2.2.2
+    namespace: vault
+    installedBy: argocd
+  external-secrets:
+    repo: https://charts.external-secrets.io
+    chart: external-secrets
+    version: 2.15.0
+    appVersion: v2.15.0
+    namespace: external-secrets
+    installedBy: argocd

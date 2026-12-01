@@ -1,0 +1,260 @@
+# kube-prometheus-stack (prometheus-community): Prometheus Operator, Prometheus,
+# Alertmanager, Grafana, kube-state-metrics e node-exporter.
+#
+# Pré-requisitos cumpridos pelo Ansible ANTES do sync (ver ADR 0023):
+#   - Secret `grafana-admin` (ns monitoring) com chaves `admin-user` e `admin-password`;
+#   - Secret `alertmanager-telegram` (ns monitoring) com chaves `bot-token` e `chat-id`;
+#   - control plane com `bind-address: 0.0.0.0` no kube-controller-manager e no
+#     kube-scheduler e `listen-metrics-urls: http://0.0.0.0:2381` no etcd, senão os
+#     alvos kubeControllerManager/kubeScheduler/kubeEtcd ficam DOWN.
+# O Cilium substitui o kube-proxy (kubeProxyReplacement), por isso kubeProxy está desligado.
+
+# Seleciona ServiceMonitors/PodMonitors/Probes/PrometheusRules de qualquer namespace,
+# independentemente do label `release` (os charts deste repositório ainda colocam
+# `release: kube-prometheus-stack` por clareza).
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 48h
+    # Teto em disco abaixo do PVC de 10Gi, para o TSDB nunca encher o volume.
+    retentionSize: 8GB
+    walCompression: true
+    replicas: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 400Mi
+      limits:
+        memory: 1Gi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: DoesNotExist
+
+alertmanager:
+  alertmanagerSpec:
+    replicas: 1
+    retention: 120h
+    # Monta o Secret em /etc/alertmanager/secrets/alertmanager-telegram/.
+    # O token e o chat_id NUNCA ficam no Git: a configuração aponta para arquivos
+    # (bot_token_file / chat_id_file, este último disponível desde o Alertmanager 0.31).
+    secrets:
+      - alertmanager-telegram
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+      limits:
+        memory: 128Mi
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+  config:
+    global:
+      resolve_timeout: 5m
+    inhibit_rules:
+      - source_matchers:
+          - 'severity = critical'
+        target_matchers:
+          - 'severity =~ warning|info'
+        equal:
+          - 'namespace'
+          - 'alertname'
+      - source_matchers:
+          - 'severity = warning'
+        target_matchers:
+          - 'severity = info'
+        equal:
+          - 'namespace'
+          - 'alertname'
+      - source_matchers:
+          - 'alertname = InfoInhibitor'
+        target_matchers:
+          - 'severity = info'
+        equal:
+          - 'namespace'
+      - target_matchers:
+          - 'alertname = InfoInhibitor'
+    route:
+      group_by: ['alertname', 'namespace']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      receiver: telegram
+      routes:
+        - receiver: 'null'
+          matchers:
+            - alertname =~ "Watchdog|InfoInhibitor"
+        - receiver: 'null'
+          matchers:
+            - severity = "info"
+    receivers:
+      - name: 'null'
+      - name: telegram
+        telegram_configs:
+          - bot_token_file: /etc/alertmanager/secrets/alertmanager-telegram/bot-token
+            chat_id_file: /etc/alertmanager/secrets/alertmanager-telegram/chat-id
+            send_resolved: true
+            parse_mode: HTML
+            message: '{{ template "telegram.ptbr.message" . }}'
+    templates:
+      - '/etc/alertmanager/config/*.tmpl'
+  # Template em pt-BR (renderizado no ConfigMap/Secret de configuração do Alertmanager).
+  templateFiles:
+    telegram-ptbr.tmpl: |-
+      {{ define "telegram.ptbr.message" -}}
+      {{ if eq .Status "firing" }}<b>[DISPARADO]</b>{{ else }}<b>[RESOLVIDO]</b>{{ end }} {{ .CommonLabels.alertname }} ({{ len .Alerts }})
+      {{ range .Alerts -}}
+      <b>Severidade:</b> {{ .Labels.severity }}
+      {{ if .Labels.namespace }}<b>Namespace:</b> {{ .Labels.namespace }}
+      {{ end -}}
+      <b>Resumo:</b> {{ .Annotations.summary }}
+      {{ if .Annotations.description }}<b>Descrição:</b> {{ .Annotations.description }}
+      {{ end -}}
+      <b>Início:</b> {{ .StartsAt.Format "02/01/2006 15:04 MST" }}
+      {{ if eq .Status "resolved" }}<b>Fim:</b> {{ .EndsAt.Format "02/01/2006 15:04 MST" }}
+      {{ end }}
+      {{ end -}}
+      {{- end }}
+
+grafana:
+  # Sem Ingress: acesso via `kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`.
+  ingress:
+    enabled: false
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  defaultDashboardsTimezone: browser
+  # Dashboards e datasources são código; nada de estado local no Grafana.
+  persistence:
+    enabled: false
+  # Pod de `helm test` não tem utilidade sob Argo CD.
+  testFramework:
+    enabled: false
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+  sidecar:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 48Mi
+      limits:
+        memory: 128Mi
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+    datasources:
+      enabled: true
+  additionalDataSources:
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.logging.svc.cluster.local:3100
+      jsonData:
+        maxLines: 1000
+  grafana.ini:
+    analytics:
+      check_for_updates: false
+      reporting_enabled: false
+    users:
+      allow_sign_up: false
+    auth.anonymous:
+      enabled: false
+
+kubeStateMetrics:
+  enabled: true
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 192Mi
+
+nodeExporter:
+  enabled: true
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 24Mi
+    limits:
+      memory: 64Mi
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 192Mi
+  prometheusConfigReloader:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+      limits:
+        memory: 48Mi
+  admissionWebhooks:
+    patch:
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 64Mi
+
+# Componentes do control plane: ver pré-requisitos no topo do arquivo.
+kubeControllerManager:
+  enabled: true
+kubeScheduler:
+  enabled: true
+kubeEtcd:
+  enabled: true
+  service:
+    port: 2381
+    targetPort: 2381
+# Cilium com kubeProxyReplacement: não existe kube-proxy no cluster.
+kubeProxy:
+  enabled: false
+
+defaultRules:
+  create: true
+  rules:
+    kubeProxy: false
+    windows: false

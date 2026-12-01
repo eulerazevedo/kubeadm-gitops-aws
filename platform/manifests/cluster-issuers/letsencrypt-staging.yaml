@@ -1,0 +1,17 @@
+# ClusterIssuer de testes do Let's Encrypt (limites de taxa folgados, certificado não
+# confiável pelos navegadores). Use-o para validar o fluxo HTTP-01 antes do de produção.
+# Sem `email`: o repositório é público e o Let's Encrypt não exige nem envia mais
+# avisos de expiração por e-mail; a expiração é monitorada pelo Prometheus.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx

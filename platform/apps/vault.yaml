@@ -1,0 +1,48 @@
+# Wave -1: Vault HA (Raft) com auto-unseal via AWS KMS.
+# Fica depois de toda a plataforma porque os pods só ficam Ready depois do
+# `vault operator init` (feito por script/Ansible). Até lá a sincronização da raiz
+# espera nesta wave, e só o ClusterSecretStore e o app (que precisam do Vault) aguardam.
+# Pod Security "restricted" (securityContext ajustado no values).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vault
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: https://helm.releases.hashicorp.com
+      chart: vault
+      targetRevision: 0.35.0
+      helm:
+        releaseName: vault
+        valueFiles:
+          - $values/platform/values/vault.yaml
+    - repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: vault
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/enforce-version: latest
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted

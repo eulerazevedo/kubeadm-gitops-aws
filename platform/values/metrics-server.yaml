@@ -1,0 +1,27 @@
+# metrics-server (kubernetes-sigs). Alimenta `kubectl top` e o HPA do app.
+#
+# Verificação TLS do kubelet LIGADA (sem --kubelet-insecure-tls). Ver ADR 0021.
+# Pré-requisito cumprido pelo Ansible:
+#   - KubeletConfiguration com `serverTLSBootstrap: true` em todos os nós;
+#   - aprovação dos CSRs `kubernetes.io/kubelet-serving` (kubectl certificate approve),
+#     inclusive nas renovações do certificado do kubelet.
+# Assim o certificado de serving do kubelet é assinado pela CA do cluster e contém o
+# IP interno do nó como SAN, que o metrics-server valida usando a CA do ServiceAccount.
+
+replicas: 1
+
+defaultArgs:
+  - --cert-dir=/tmp
+  - --kubelet-preferred-address-types=InternalIP
+  - --kubelet-use-node-status-port
+  - --metric-resolution=15s
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    memory: 192Mi
+
+serviceMonitor:
+  enabled: false

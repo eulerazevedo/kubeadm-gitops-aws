@@ -1,20 +1,8 @@
-# Instala/atualiza o Cilium com Helm. Os ServiceMonitors só são ligados quando
-# as CRDs do Prometheus Operator já existem (depois que o Argo CD instala o
-# kube-prometheus-stack); rodar o playbook de novo liga a coleta.
+# Instala/atualiza o Cilium com Helm (CNI + kube-proxy replacement + Hubble).
 
 - name: Versão do chart do Cilium (tabela única em platform/versions.yaml)
   ansible.builtin.set_fact:
     cilium_chart_version: "{{ (lookup('file', repo_root + '/platform/versions.yaml') | from_yaml).components.cilium.version }}"
-
-- name: Verificar se as CRDs do Prometheus Operator existem
-  ansible.builtin.command: kubectl get crd servicemonitors.monitoring.coreos.com
-  register: sm_crd
-  failed_when: false
-  changed_when: false
-
-- name: Definir se a coleta de métricas pode ser ligada
-  ansible.builtin.set_fact:
-    prometheus_crds_present: "{{ sm_crd.rc == 0 }}"
 
 - name: Values do Cilium
   ansible.builtin.template:

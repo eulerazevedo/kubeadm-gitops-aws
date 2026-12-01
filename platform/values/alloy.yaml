@@ -1,0 +1,130 @@
+# Grafana Alloy como DaemonSet: coleta os logs dos pods do próprio nó e envia ao Loki.
+#
+# Coleta pela API do Kubernetes (loki.source.kubernetes -> kubelet via apiserver) em vez
+# de ler /var/log/pods com hostPath. Vantagens: nenhum volume do host, roda como usuário
+# não-root e cabe no perfil "restricted" do Pod Security. Custo: o tráfego de logs passa
+# pelo apiserver, aceitável para o volume deste cluster.
+# Cada pod do DaemonSet só acompanha os pods do seu nó (seletor spec.nodeName), sem
+# duplicar linhas e sem precisar de clustering.
+# Também roda no control plane para coletar logs de etcd/apiserver/Argo CD.
+
+alloy:
+  stabilityLevel: generally-available
+  enableReporting: false
+  storagePath: /tmp/alloy
+  mounts:
+    varlog: false
+    dockercontainers: false
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    runAsNonRoot: true
+    runAsUser: 473
+    runAsGroup: 473
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+  resources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+    limits:
+      memory: 256Mi
+  configMap:
+    create: true
+    content: |
+      // Descobre só os pods agendados neste nó.
+      discovery.kubernetes "pods" {
+        role = "pod"
+        selectors {
+          role  = "pod"
+          field = "spec.nodeName=" + sys.env("HOSTNAME")
+        }
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+          target_label  = "app"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          target_label  = "node"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          target_label  = "job"
+        }
+      }
+
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.pods.receiver]
+      }
+
+      // Extrai o nível de log de linhas JSON (ex.: app web e NGINX) sem virar label de alta cardinalidade.
+      loki.process "pods" {
+        stage.json {
+          expressions = { level = "level" }
+        }
+        stage.labels {
+          values = { level = "" }
+        }
+        forward_to = [loki.write.default.receiver]
+      }
+
+      loki.write "default" {
+        endpoint {
+          url = "http://loki.logging.svc.cluster.local:3100/loki/api/v1/push"
+        }
+      }
+
+configReloader:
+  resources:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 48Mi
+
+global:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 473
+    runAsGroup: 473
+    fsGroup: 473
+    seccompProfile:
+      type: RuntimeDefault
+
+controller:
+  type: daemonset
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+
+serviceMonitor:
+  enabled: true
+  additionalLabels:
+    release: kube-prometheus-stack
+
+# CRDs do Alloy (PodLogs etc.) não são usadas.
+crds:
+  create: false

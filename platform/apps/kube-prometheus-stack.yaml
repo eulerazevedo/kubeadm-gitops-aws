@@ -1,0 +1,62 @@
+# Wave -4: instala as CRDs do Prometheus Operator (ServiceMonitor, PrometheusRule, Probe...)
+# antes de qualquer chart que crie esses objetos.
+# ServerSideApply=true: as CRDs do Prometheus Operator passam do limite de 256 KiB da
+# anotação last-applied-configuration do apply client-side.
+# Pod Security "privileged" no namespace monitoring: o node-exporter precisa de
+# hostNetwork, hostPID e hostPath (/proc, /sys, /) para ler métricas do nó, o que nem o
+# perfil "baseline" permite. Os demais pods do namespace já atendem ao "restricted"
+# (audit/warn continuam em restricted para expor desvios).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-4"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: https://prometheus-community.github.io/helm-charts
+      chart: kube-prometheus-stack
+      targetRevision: 94.3.0
+      helm:
+        releaseName: kube-prometheus-stack
+        valueFiles:
+          - $values/platform/values/kube-prometheus-stack.yaml
+    - repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/enforce-version: latest
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
+  ignoreDifferences:
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+      jqPathExpressions:
+        - .webhooks[]?.clientConfig.caBundle
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      jqPathExpressions:
+        - .webhooks[]?.clientConfig.caBundle

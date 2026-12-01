@@ -1,0 +1,105 @@
+# AWS EBS CSI Driver (kubernetes-sigs). Provisiona os PVCs (Prometheus, Loki, Vault).
+#
+# Credenciais AWS: instance profile do nó via IMDSv2 (sem IRSA, sem Secret).
+# O Terraform configura `http_put_response_hop_limit = 2` nos launch templates para que
+# pods (um salto de rede a mais) consigam falar com o IMDSv2.
+#
+# Volumes EBS são presos à zona de disponibilidade (AZ) em que foram criados: um pod com
+# PVC só pode ser reagendado em nó da mesma AZ. Com `WaitForFirstConsumer` o volume nasce
+# na AZ do nó escolhido pelo scheduler; se esse nó (ou todos os nós da AZ) sumir, o pod
+# fica Pending até haver nó naquela AZ. Ver ADR 0022.
+
+controller:
+  # Uma réplica só (economia de memória). Se o controller cair, volumes já anexados
+  # continuam funcionando; apenas criação/anexação/redimensionamento novos esperam o
+  # Deployment voltar (segundos, via reagendamento).
+  replicaCount: 1
+  region: us-east-1
+  enableMetrics: false
+  resources:
+    requests:
+      cpu: 10m
+      memory: 40Mi
+    limits:
+      memory: 160Mi
+  podDisruptionBudget:
+    enabled: false
+  # Mantém o controller fora do control plane.
+  tolerations: []
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+
+sidecars:
+  provisioner:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 24Mi
+      limits:
+        memory: 96Mi
+  attacher:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 24Mi
+      limits:
+        memory: 96Mi
+  resizer:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 24Mi
+      limits:
+        memory: 96Mi
+  snapshotter:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 24Mi
+      limits:
+        memory: 96Mi
+  livenessProbe:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+      limits:
+        memory: 48Mi
+  nodeDriverRegistrar:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+      limits:
+        memory: 48Mi
+
+node:
+  # Nenhum PVC roda no control plane; o DaemonSet fica só nos workers.
+  tolerateAllTaints: false
+  enableWindows: false
+  resources:
+    requests:
+      cpu: 10m
+      memory: 40Mi
+    limits:
+      memory: 160Mi
+
+storageClasses:
+  - name: gp3
+    annotations:
+      storageclass.kubernetes.io/is-default-class: "true"
+    volumeBindingMode: WaitForFirstConsumer
+    reclaimPolicy: Delete
+    allowVolumeExpansion: true
+    parameters:
+      type: gp3
+      encrypted: "true"
+      csi.storage.k8s.io/fstype: ext4
+
+helmTester:
+  enabled: false

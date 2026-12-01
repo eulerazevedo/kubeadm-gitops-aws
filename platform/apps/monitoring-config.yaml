@@ -1,0 +1,36 @@
+# Wave -2: PrometheusRules, ServiceMonitors do Cilium/Hubble e dashboards do Grafana
+# (ConfigMaps com label grafana_dashboard=1). Dependem das CRDs da wave -4.
+# ServerSideApply=true: ConfigMaps de dashboard podem passar do limite da anotação
+# last-applied-configuration.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+    targetRevision: main
+    path: platform/manifests/monitoring
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m

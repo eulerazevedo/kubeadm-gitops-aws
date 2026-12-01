@@ -1,0 +1,78 @@
+# ServiceMonitors do Cilium/Hubble. Ficam aqui (e não no chart do Cilium) porque o
+# Cilium é instalado pelo Ansible antes de existirem as CRDs do Prometheus Operator.
+#
+# O Ansible precisa instalar o Cilium com (valores do chart cilium/cilium):
+#   prometheus.enabled: true
+#   prometheus.metricsService: true            # Service headless "cilium-agent", porta "metrics"
+#   operator.prometheus.enabled: true
+#   operator.prometheus.metricsService: true   # Service headless "cilium-operator", porta "metrics"
+#   hubble.metrics.enabled:                    # Service headless "hubble-metrics", porta "hubble-metrics"
+#     - dns
+#     - drop
+#     - tcp
+#     - flow:sourceContext=workload-name|reserved-identity;destinationContext=workload-name|reserved-identity;labelsContext=source_namespace,source_workload,destination_namespace,destination_workload
+#     - port-distribution
+#     - icmp
+#     - httpV2:exemplars=true;labelsContext=source_namespace,source_workload,destination_namespace,destination_workload,traffic_direction
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: hubble
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      k8s-app: hubble
+  endpoints:
+    - port: hubble-metrics
+      interval: 30s
+      honorLabels: true
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cilium-agent
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cilium-agent
+  endpoints:
+    - port: metrics
+      interval: 30s
+      honorLabels: true
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cilium-operator
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cilium-operator
+  endpoints:
+    - port: metrics
+      interval: 30s
+      honorLabels: true

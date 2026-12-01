@@ -1,0 +1,114 @@
+# F5 NGINX Ingress Controller (projeto nginx/kubernetes-ingress, edição OSS).
+# Não confundir com o ingress-nginx da comunidade Kubernetes (aposentado).
+#
+# Topologia: NLB (Terraform, target type instance) -> NodePort 30080/30443 dos workers
+# -> pod do DaemonSet no mesmo nó (externalTrafficPolicy: Local).
+# Com Local, o NLB só considera saudáveis os nós com pod do controller e o IP do
+# cliente chega preservado ao NGINX (sem SNAT do kube-proxy/Cilium).
+
+controller:
+  kind: daemonset
+
+  # Só nos workers: o control plane não recebe tráfego do NLB.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+
+  ingressClass:
+    name: nginx
+    create: true
+    setAsDefaultIngress: true
+
+  service:
+    create: true
+    type: NodePort
+    externalTrafficPolicy: Local
+    httpPort:
+      enable: true
+      port: 80
+      nodePort: 30080
+      targetPort: 80
+    httpsPort:
+      enable: true
+      port: 443
+      nodePort: 30443
+      targetPort: 443
+
+  # Sem cloud-controller-manager o Service NodePort não tem endereço externo; o
+  # endereço reportado no status dos Ingress vem do ConfigMap (external-status-address).
+  # Isso também faz o health check de Ingress do Argo CD ficar Healthy.
+  reportIngressStatus:
+    enable: true
+
+  config:
+    entries:
+      # Redirect HTTP -> HTTPS para todo Ingress com TLS. O TLS termina no NGINX
+      # (o NLB é TCP puro), por isso `ssl-redirect` e NÃO `redirect-to-https`
+      # (este último é para TLS terminado num balanceador L7 e geraria loop aqui).
+      ssl-redirect: "true"
+      redirect-to-https: "false"
+      # HSTS global (aplicado apenas a respostas HTTPS).
+      hsts: "true"
+      hsts-max-age: "31536000"
+      hsts-include-subdomains: "false"
+      hsts-behind-proxy: "false"
+      server-tokens: "false"
+      external-status-address: kubeadm.eulerazevedo.eng.br
+      # Formato de log com o IP real do cliente; coletado pelo Alloy e enviado ao Loki.
+      log-format-escaping: json
+      log-format: >-
+        {"time":"$time_iso8601","remote_addr":"$remote_addr","host":"$host",
+        "request":"$request","status":$status,"bytes_sent":$bytes_sent,
+        "request_time":$request_time,"upstream_response_time":"$upstream_response_time",
+        "user_agent":"$http_user_agent","request_id":"$request_id"}
+
+  # Histograma de latência por upstream/código (alimenta alerta de 5xx e p95 do ingress).
+  enableLatencyMetrics: true
+
+  # Não envia telemetria de uso para a F5.
+  telemetryReporting:
+    enable: false
+
+  # Status do NGINX só para o exporter local; nada de dashboard exposto.
+  nginxStatus:
+    enable: true
+    port: 8080
+    allowCidrs: 127.0.0.1
+
+  enableSnippets: false
+  enableCustomResources: true
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+  # O binário do NGINX usa a capability NET_BIND_SERVICE para escutar nas portas 80/443
+  # como usuário 101; isso exige allowPrivilegeEscalation: true (capability de arquivo),
+  # por isso o namespace usa o perfil "baseline" do Pod Security (ver Application).
+  securityContext:
+    allowPrivilegeEscalation: true
+    runAsNonRoot: true
+    runAsUser: 101
+    capabilities:
+      drop:
+        - ALL
+      add:
+        - NET_BIND_SERVICE
+
+prometheus:
+  create: true
+  port: 9113
+  scheme: http
+  service:
+    create: true
+  serviceMonitor:
+    create: true
+    labels:
+      release: kube-prometheus-stack

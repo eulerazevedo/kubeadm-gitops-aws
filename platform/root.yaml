@@ -1,0 +1,36 @@
+# Application raiz (padrão app-of-apps).
+# Aplicada uma única vez pelo Ansible logo após o `helm install` do Argo CD:
+#   kubectl apply -n argocd -f platform/root.yaml
+# A partir daí, tudo o que estiver em platform/apps/ é reconciliado pelo Argo CD.
+# A ordem entre os componentes é controlada pela anotação argocd.argoproj.io/sync-wave
+# de cada Application filha (o Argo CD só avança de wave quando as Applications da wave
+# anterior ficam Healthy; para isso o health check de Application está habilitado em
+# platform/argocd/values.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+    targetRevision: main
+    path: platform/apps
+    directory:
+      recurse: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

@@ -1,0 +1,117 @@
+# Regras de alerta próprias do projeto (complementam as regras padrão do
+# kube-prometheus-stack). Rótulo `severity`: critical (acorda alguém) ou warning.
+# O Alertmanager entrega no Telegram (ver platform/values/kube-prometheus-stack.yaml).
+#
+# Métricas do app web (contrato com charts/web e o código em app/):
+#   web_http_requests_total{route, method, code}               counter
+#   web_http_request_duration_seconds_bucket{route, code, le}  histogram
+#   web_whoami_request_duration_seconds_bucket{result, le}     histogram (chamada ao serviço whoami)
+# Métricas do blackbox: probe_success / probe_ssl_earliest_cert_expiry com label target=web-*.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: plataforma-alertas
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: web-disponibilidade
+      rules:
+        - alert: WebForaDoAr
+          expr: probe_success{target=~"web-.*"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "App fora do ar: sonda {{ $labels.target }} falhando"
+            description: "O blackbox-exporter não obtém resposta 2xx com TLS válido de {{ $labels.instance }} há mais de 1 minuto."
+
+        - alert: WebTaxaDeErros5xxAlta
+          expr: |
+            (
+              sum by (namespace) (rate(web_http_requests_total{namespace="demo", code=~"5.."}[5m]))
+              /
+              sum by (namespace) (rate(web_http_requests_total{namespace="demo"}[5m]))
+            ) > 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Mais de 5% das respostas do app são 5xx"
+            description: "Taxa de 5xx do app em {{ $labels.namespace }}: {{ $value | humanizePercentage }} nos últimos 5 minutos."
+
+        - alert: IngressTaxaDeErros5xxAlta
+          expr: |
+            (
+              sum by (resource_namespace, resource_name) (rate(nginx_ingress_controller_upstream_server_response_latency_ms_count{resource_namespace="demo", code=~"5.."}[5m]))
+              /
+              sum by (resource_namespace, resource_name) (rate(nginx_ingress_controller_upstream_server_response_latency_ms_count{resource_namespace="demo"}[5m]))
+            ) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Mais de 5% das respostas vistas pelo NGINX Ingress são 5xx"
+            description: "Ingress {{ $labels.resource_namespace }}/{{ $labels.resource_name }}: {{ $value | humanizePercentage }} de 5xx nos upstreams."
+
+        - alert: WebLatenciaP95Alta
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(web_http_request_duration_seconds_bucket{namespace="demo"}[5m]))
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Latência p95 do app acima de 500 ms"
+            description: "p95 atual: {{ $value | humanizeDuration }}."
+
+    - name: certificados
+      rules:
+        - alert: CertificadoExpirandoEmBreve
+          expr: (probe_ssl_earliest_cert_expiry{target=~"web-.*"} - time()) / 86400 < 14
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificado TLS público expira em menos de 14 dias"
+            description: "O certificado servido em {{ $labels.instance }} expira em {{ $value | humanize }} dias. A renovação automática do cert-manager deveria ter ocorrido aos 30 dias."
+
+        - alert: CertificadoCertManagerExpirandoEmBreve
+          expr: (certmanager_certificate_expiration_timestamp_seconds - time()) / 86400 < 14
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificate do cert-manager expira em menos de 14 dias"
+            description: "Certificate {{ $labels.namespace }}/{{ $labels.name }} expira em {{ $value | humanize }} dias."
+
+        - alert: CertificadoNaoPronto
+          expr: certmanager_certificate_ready_status{condition="False"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificate do cert-manager não está Ready"
+            description: "Certificate {{ $labels.namespace }}/{{ $labels.name }} está com Ready=False há 15 minutos (verifique o desafio HTTP-01)."
+
+    - name: cluster
+      rules:
+        - alert: NoNaoPronto
+          expr: kube_node_status_condition{condition="Ready", status="true"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Nó {{ $labels.node }} NotReady"
+            description: "O nó {{ $labels.node }} não está Ready há mais de 2 minutos."
+
+        - alert: PodEmCrashLoop
+          expr: max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} em CrashLoopBackOff"
+            description: "O contêiner {{ $labels.container }} reinicia em loop há mais de 5 minutos."

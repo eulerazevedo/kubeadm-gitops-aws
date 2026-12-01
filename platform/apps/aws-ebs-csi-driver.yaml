@@ -1,0 +1,39 @@
+# Wave -5: armazenamento primeiro (Prometheus, Alertmanager, Loki e Vault têm PVC).
+# kube-system já existe e é gerenciado pelo kubeadm: sem CreateNamespace e sem
+# managedNamespaceMetadata (os static pods do control plane exigem "privileged").
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-ebs-csi-driver
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+      chart: aws-ebs-csi-driver
+      targetRevision: 2.68.1
+      helm:
+        releaseName: aws-ebs-csi-driver
+        valueFiles:
+          - $values/platform/values/aws-ebs-csi-driver.yaml
+    - repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions: []
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m

@@ -1,0 +1,42 @@
+# Wave 1 (última): aplicação demo, chart local charts/web.
+# Depende de: IngressClass nginx, ClusterIssuer letsencrypt-prod, ClusterSecretStore vault,
+# CRDs do Prometheus Operator (ServiceMonitor) e metrics-server (HPA).
+# Namespace demo com Pod Security "restricted".
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+    targetRevision: main
+    path: charts/web
+    helm:
+      releaseName: web
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/enforce-version: latest
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m

@@ -1,0 +1,48 @@
+# Wave -3: F5 NGINX Ingress Controller (DaemonSet nos workers, NodePort 30080/30443).
+# Pod Security "baseline": o NGINX escuta em 80/443 como usuário não-root usando a
+# capability de arquivo NET_BIND_SERVICE, o que exige allowPrivilegeEscalation: true
+# (proibido no "restricted"). Nada de hostNetwork/hostPath/privileged.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nginx-ingress
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: ghcr.io/nginx/charts
+      chart: nginx-ingress
+      targetRevision: 2.9.1
+      helm:
+        releaseName: nginx-ingress
+        valueFiles:
+          - $values/platform/values/nginx-ingress.yaml
+    - repoURL: https://github.com/eulerazevedo/kubeadm-gitops-aws.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nginx-ingress
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: baseline
+        pod-security.kubernetes.io/enforce-version: latest
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
