@@ -52,8 +52,7 @@ app/dist/
 coverage.out
 
 # --- Vídeo e gravações (arquivos grandes ficam fora do Git) ---
-video/raw/
-video/out/
+video/
 *.cast
 *.mp4
 *.mov
