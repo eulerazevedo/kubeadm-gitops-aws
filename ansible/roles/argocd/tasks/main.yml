@@ -33,6 +33,12 @@
     update_repo_cache: true
     wait: true
     wait_timeout: 10m0s
+  # O download dos charts publicados no GitHub Releases falha de vez em quando
+  # com "jwt:expired" (URL assinada do CDN). Uma nova tentativa resolve.
+  register: argocd_helm
+  retries: 5
+  delay: 15
+  until: argocd_helm is succeeded
 
 # Restaura o certificado TLS salvo no último `make destroy` ANTES do Argo CD
 # criar o Ingress, para o cert-manager reaproveitar o certificado ainda válido

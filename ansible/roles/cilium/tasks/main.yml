@@ -29,6 +29,11 @@
     update_repo_cache: true
     wait: true
     wait_timeout: 10m0s
+  # Falhas passageiras no download do chart não devem derrubar o playbook.
+  register: cilium_helm
+  retries: 5
+  delay: 15
+  until: cilium_helm is succeeded
 
 - name: Aguardar todos os nós ficarem Ready
   ansible.builtin.command: kubectl wait --for=condition=Ready nodes --all --timeout=300s
