@@ -37,31 +37,12 @@
 # Restaura o certificado TLS salvo no último `make destroy` ANTES do Argo CD
 # criar o Ingress, para o cert-manager reaproveitar o certificado ainda válido
 # (o Let's Encrypt limita a 5 certificados idênticos por semana).
-- name: Ler backup do certificado TLS no SSM (se existir)
-  ansible.builtin.command: >-
-    aws ssm get-parameter --region {{ aws_region }} --with-decryption
-    --name {{ ssm_prefix }}/tls/web-tls --query Parameter.Value --output text
+- name: Restaurar o certificado TLS salvo (scripts/tls-backup.sh)
+  ansible.builtin.command: "{{ repo_root }}/scripts/tls-backup.sh restore"
   delegate_to: localhost
   become: false
-  register: argocd_tls_backup
-  failed_when: false
-  changed_when: false
-  no_log: true
-
-- name: Restaurar o Secret web-tls
-  ansible.builtin.shell: |
-    set -o pipefail
-    kubectl create namespace demo --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    if kubectl -n demo get secret web-tls >/dev/null 2>&1; then echo exists; exit 0; fi
-    echo "$TLS_B64" | base64 -d | gunzip | kubectl apply -f -
-  args:
-    executable: /bin/bash
-  environment:
-    TLS_B64: "{{ argocd_tls_backup.stdout | trim }}"
-  when: argocd_tls_backup.rc == 0
   register: argocd_tls_restore
-  changed_when: "'exists' not in argocd_tls_restore.stdout"
-  no_log: true
+  changed_when: "'restaurado' in argocd_tls_restore.stdout"
 
 - name: Aplicar a Application raiz (app-of-apps)
   ansible.builtin.command: kubectl apply -f /etc/kubernetes/argocd-root.yaml
