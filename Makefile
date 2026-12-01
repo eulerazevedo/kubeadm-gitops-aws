@@ -9,7 +9,7 @@ DOMAIN  ?= kubeadm.eulerazevedo.eng.br
 TF      := terraform
 TF_BOOT := terraform/bootstrap
 TF_INFRA:= terraform/infra
-ANSIBLE := cd ansible && ansible-playbook
+ANSIBLE := cd ansible && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ansible-playbook
 
 export AWS_REGION := $(REGION)
 export AWS_DEFAULT_REGION := $(REGION)
@@ -43,9 +43,8 @@ cluster: ## Ansible: hardening, containerd, kubeadm, Cilium, Argo CD
 	$(ANSIBLE) site.yml
 
 .PHONY: platform
-platform: ## Espera o Argo CD sincronizar, inicializa o Vault e restaura o TLS
+platform: ## Inicializa o Vault e espera o Argo CD convergir e o HTTPS responder
 	./scripts/vault-init.sh
-	./scripts/tls-backup.sh restore
 	./scripts/wait-platform.sh
 
 .PHONY: test

@@ -11,11 +11,12 @@
     creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 
 - name: Repositório do Kubernetes
-  ansible.builtin.apt_repository:
-    repo: >-
-      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
-      https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor }}/deb/ /
-    filename: kubernetes
+  ansible.builtin.deb822_repository:
+    name: kubernetes
+    types: [deb]
+    uris: "https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor }}/deb/"
+    suites: ["/"]
+    signed_by: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
     state: present
 
 - name: Instalar kubelet, kubeadm e kubectl

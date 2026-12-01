@@ -15,6 +15,11 @@ controller:
   # Deployment voltar (segundos, via reagendamento).
   replicaCount: 1
   region: us-east-1
+  # Tags nos volumes criados pelo driver: é por elas que o `make destroy` e o
+  # `make cost-check` acham volumes que o Terraform não conhece.
+  extraVolumeTags:
+    Project: kubeadm-gitops-aws
+    ManagedBy: ebs-csi
   enableMetrics: false
   resources:
     requests:
